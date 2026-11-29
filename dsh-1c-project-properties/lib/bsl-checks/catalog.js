@@ -73,20 +73,31 @@ export function categoryOf(code) {
 
 let loaded = null;
 
-/** Каталог целиком: [{ code, name, severity, type, tags, description, category }]. */
+// Описание приходит блоками: заголовок, абзац, пункт списка, пример кода.
+// Интерфейсу нужны и блоки (код моноширинным, пункты с маркером), и одна
+// строка для поиска по описанию.
+function describe(blocks) {
+  return blocks.map((block) => block[1]).join("\n\n");
+}
+
+/** Каталог целиком: [{ code, name, severity, type, tags, blocks, description, category }]. */
 export function catalog() {
   if (!loaded) {
     const raw = JSON.parse(readFileSync(join(HERE, "catalog.json"), "utf8"));
-    loaded = raw.map((rule) => ({
-      code: rule.c,
-      name: rule.n,
-      severity: rule.s,
-      enabled: rule.ad !== false,
-      type: rule.t,
-      tags: Array.isArray(rule.g) ? rule.g : [],
-      description: rule.d,
-      category: categoryOf(rule.c),
-    }));
+    loaded = raw.map((rule) => {
+      const blocks = (Array.isArray(rule.d) ? rule.d : []).map(([kind, text]) => ({ kind, text: String(text || "") }));
+      return {
+        code: rule.c,
+        name: rule.n,
+        severity: rule.s,
+        enabled: rule.ad !== false,
+        type: rule.t,
+        tags: Array.isArray(rule.g) ? rule.g : [],
+        blocks,
+        description: describe(rule.d || []),
+        category: categoryOf(rule.c),
+      };
+    });
   }
   return loaded;
 }

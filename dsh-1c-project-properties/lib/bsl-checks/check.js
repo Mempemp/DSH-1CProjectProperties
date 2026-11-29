@@ -105,6 +105,19 @@ export async function checkFiles(options) {
   const wanted = (options.files || []).map((file) =>
     isAbsolute(file) ? resolve(file) : resolve(dumpRoot, file)
   );
+  // Путь, которого нет, раньше доезжал до движка и возвращал «чисто»: агент
+  // получал «замечаний нет» про файл, который не проверялся.
+  const missing = wanted.filter((file) => !existsSync(file));
+  if (missing.length) {
+    return {
+      ok: false,
+      error:
+        "в выгрузке " + dumpRoot + " нет " +
+        (missing.length === 1 ? "пути" : "путей") + ": " +
+        missing.join(", ") +
+        ". Путь указывается от каталога выгрузки.",
+    };
+  }
 
   let binary = resolveBinary();
   if (!binary) {

@@ -62,6 +62,26 @@ check(
 );
 check("правило анализатора выключено по умолчанию", enabledByDefault("TernaryOperatorUsage") === false);
 check("обычное правило включено по умолчанию", enabledByDefault("ParseError") === true);
+// Описания приходят из движка целиком: прежний снимок резал их по 220 символов,
+// и каждое правило заканчивалось на полуслове.
+const descriptionLengths = catalog().map((rule) => rule.description.length).sort((a, b) => a - b);
+check(
+  "описания не обрезаны",
+  descriptionLengths[0] > 200 && descriptionLengths.filter((length) => length === 220).length === 0,
+  "min " + descriptionLengths[0],
+);
+check(
+  "описание разложено на блоки",
+  catalog().every(
+    (rule) =>
+      rule.blocks.length > 0 &&
+      rule.blocks.every((block) => ["h", "p", "li", "code"].includes(block.kind) && block.text.trim().length > 0),
+  ),
+);
+check(
+  "в описании есть примеры кода",
+  catalog().filter((rule) => rule.blocks.some((block) => block.kind === "code")).length > 100,
+);
 
 console.log("наборы");
 const presets = presetsModule.listPresets();
@@ -181,6 +201,10 @@ check("состояние знает про каталог", stateOn.catalog.tot
 const rules = await fetch(base + "/rules?project=" + encodeURIComponent(project)).then((r) => r.json());
 check("каталог отдаётся с признаком включения", rules.ok && rules.rules.length === 210);
 check("выключенное правило помечено", rules.rules.some((rule) => rule.code === "MissingSpace" && rule.on === false));
+check(
+  "окно правил получает описание блоками",
+  rules.rules.every((rule) => Array.isArray(rule.blocks) && rule.blocks.length > 0 && typeof rule.description === "string"),
+);
 
 // Вкладка настроек работает без проекта: набор по id и общий список.
 const rulesByPreset = await fetch(base + "/rules?presetId=recommended").then((r) => r.json());
@@ -266,6 +290,25 @@ await fetch(base + "/preset", { method: "POST", body: JSON.stringify({ project, 
 
 const emptyFiles = await fetch(base + "/check", { method: "POST", body: JSON.stringify({ project }) }).then((r) => r.json());
 check("пустой список файлов не запускает обход", emptyFiles.ok === false && /не указаны файлы/.test(emptyFiles.error), emptyFiles.error);
+
+// Путь, которого нет в выгрузке, — отказ, а не «замечаний нет»: раньше такой
+// запрос отвечал 200 и пустым списком, и кнопка «Проверить» выглядела мёртвой.
+const unknownFile = await fetch(base + "/check", {
+  method: "POST",
+  body: JSON.stringify({ project, files: ["src/CommonModules/API/Ext/Module.bsl"] }),
+}).then((r) => r.json());
+check(
+  "неизвестный путь отвергнут с адресом выгрузки",
+  unknownFile.ok === false && /нет пути/.test(unknownFile.error) && unknownFile.error.includes(dump),
+  unknownFile.error,
+);
+const outsideFile = join(work, "outside.bsl");
+writeFileSync(outsideFile, "Процедура А()\nКонецПроцедуры\n", "utf8");
+const outsideCheck = await fetch(base + "/check", {
+  method: "POST",
+  body: JSON.stringify({ project, files: [outsideFile] }),
+}).then((r) => r.json());
+check("файл вне выгрузки отвергнут", outsideCheck.ok === false && /нет пути/.test(outsideCheck.error), outsideCheck.error);
 
 const panelEmpty = await fetch(base + "/panel?project=" + encodeURIComponent(project)).then((r) => r.json());
 check("панель: проверок ещё не было", panelEmpty.ok && panelEmpty.last === null && panelEmpty.enabled === true);
@@ -507,9 +550,18 @@ for (const marker of [
   "p1c-toast",
   "p1c-toast__pill",
   "Скопировано: ",
+  // Окно правил: уровни цветом, описание блоками, поле поиска не сжимается.
+  "p1c-bsl-rules__sev--warning",
+  "p1c-bsl-rules__desc-code",
+  "descBlocks(current)",
+  "scrollbar-gutter",
+  ".p1c-bsl-rules__col > .p1c-input { flex: 0 0 auto;",
 ]) {
   check("client.js: " + marker, clientSource.includes(marker));
 }
+// Отказ проверки виден и на первом запуске: раньше ветка «прогонов ещё не было»
+// рендерила только поле и подпись, а сообщение об ошибке терялось.
+check("client.js: отказ без прошлых прогонов", /if \(!last\) \{[\s\S]{0,700}p1c-note--warn/.test(clientSource));
 
 // Номер строки — текст, а не скрытая кнопка; «Перейти» есть всегда.
 check("позиция замечания не выглядит кнопкой", !/p1c-finding__pos \{[^}]*cursor: pointer/.test(clientSource));
@@ -529,7 +581,7 @@ check(
 );
 // Классы новых экранов должны иметь правило в общем <style>, иначе вид поедет.
 const cssBlock = clientSource.slice(clientSource.indexOf("const CSS = `"), clientSource.indexOf("`;", clientSource.indexOf("const CSS = `")));
-for (const cls of ["p1c-check", "p1c-select", "p1c-input", "p1c-card", "p1c-row", "p1c-actions", "p1c-note", "p1c-stack", "p1c-dialog__body", "p1c-dialog__head", "p1c-dialog__footright", "p1c-finding", "p1c-finding__head", "p1c-finding__pos", "p1c-finding__code", "p1c-finding__msg", "p1c-finding__skip", "p1c-path", "p1c-note--warn", "p1c-sev", "p1c-root--panel"]) {
+for (const cls of ["p1c-check", "p1c-select", "p1c-input", "p1c-card", "p1c-row", "p1c-actions", "p1c-note", "p1c-stack", "p1c-dialog__body", "p1c-dialog__head", "p1c-dialog__footright", "p1c-finding", "p1c-finding__head", "p1c-finding__pos", "p1c-finding__code", "p1c-finding__msg", "p1c-finding__skip", "p1c-path", "p1c-note--warn", "p1c-sev", "p1c-root--panel", "p1c-bsl-rules__sev--error", "p1c-bsl-rules__sev--warning", "p1c-bsl-rules__sev--info", "p1c-bsl-rules__sev--hint", "p1c-bsl-rules__desc-h", "p1c-bsl-rules__desc-p", "p1c-bsl-rules__desc-li", "p1c-bsl-rules__desc-code"]) {
   check("стиль ." + cls, cssBlock.includes("." + cls));
 }
 

@@ -207,7 +207,7 @@ window.__ModuleLoader__.load({
 .p1c-mask { position: absolute; inset: 0; background: var(--dsw-alias-bg-mask-1, rgba(0,0,0,.5)); }
 .p1c-dialog {
   position: relative; z-index: 1; display: flex; flex-direction: column;
-  width: 820px; max-width: 100%; max-height: 100%; overflow: hidden;
+  width: 900px; max-width: 100%; max-height: 100%; overflow: hidden;
   border: 1px solid var(--p1c-border); border-radius: 18px;
   background: var(--p1c-surface); color: var(--dsw-alias-label-primary, inherit);
   box-shadow: var(--dsw-elevation-prominent, 0 18px 48px rgba(0,0,0,.5));
@@ -225,9 +225,14 @@ window.__ModuleLoader__.load({
 .p1c-dialog__footright { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
 /* Окно правил: три колонки фиксированной высоты, прокручиваются списки, а не
    всё окно. Иначе описание правила уезжает за форму, а категории ломаются. */
-.p1c-bsl-rules { display: grid; grid-template-columns: 240px minmax(0, 1fr) 300px; gap: 12px; height: min(56vh, 520px); min-height: 320px; overflow: hidden; }
+.p1c-bsl-rules { display: grid; grid-template-columns: 220px minmax(0, 1fr) 320px; gap: 12px; height: min(56vh, 520px); min-height: 320px; overflow: hidden; }
 .p1c-bsl-rules__col { display: flex; flex-direction: column; gap: 6px; min-width: 0; min-height: 0; }
-.p1c-bsl-rules__scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; padding-right: 4px; }
+/* Поле поиска не участвует в сжатии колонки: без flex: 0 0 auto колонка
+   ужимала его ниже 32px, и поле читалось как приплюснутое снизу. */
+.p1c-bsl-rules__col > .p1c-input { flex: 0 0 auto; height: 32px; }
+/* scrollbar-gutter держит место под полосу прокрутки заранее: строки не
+   смещаются при её появлении и правый край совпадает с полем поиска. */
+.p1c-bsl-rules__scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; }
 .p1c-bsl-rules__scroll::-webkit-scrollbar { width: 8px; }
 .p1c-bsl-rules__scroll::-webkit-scrollbar-thumb { background: rgba(127,127,127,.28); border-radius: 8px; }
 .p1c-bsl-rules__row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 5px 6px; border-radius: 6px; cursor: pointer; font-size: 12px; }
@@ -236,10 +241,28 @@ window.__ModuleLoader__.load({
 .p1c-bsl-rules__row.is-muted .p1c-bsl-rules__name { opacity: .5; }
 .p1c-bsl-rules__name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .p1c-bsl-rules__count { flex: 0 0 auto; font-size: 11px; opacity: .6; font-variant-numeric: tabular-nums; }
-.p1c-bsl-rules__sev { flex: 0 0 auto; font-size: 10px; letter-spacing: .04em; text-transform: uppercase; opacity: .7; }
+.p1c-bsl-rules__sev { flex: 0 0 auto; font-size: 10px; letter-spacing: .04em; text-transform: uppercase; font-variant-numeric: tabular-nums; }
+/* Уровень правила читается цветом: серые подписи не отличали ошибку от
+   подсказки, и колонка выглядела однотонной. */
+.p1c-bsl-rules__sev--error { color: var(--p1c-danger); }
+.p1c-bsl-rules__sev--warning { color: var(--p1c-warn); }
+.p1c-bsl-rules__sev--info { color: var(--p1c-primary); }
+.p1c-bsl-rules__sev--hint { color: var(--dsw-alias-label-tertiary, #8a909b); }
 .p1c-bsl-rules__title { font-size: 13px; font-weight: 600; line-height: 1.4; }
 .p1c-bsl-rules__meta { font-size: 11px; opacity: .6; }
-.p1c-bsl-rules__desc { font-size: 12px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Описание приходит блоками: заголовок, абзац, пункт списка, пример кода.
+   Примеры — моноширинным блоком, иначе код не отличить от текста. */
+.p1c-bsl-rules__desc { display: flex; flex-direction: column; gap: 7px; font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.p1c-bsl-rules__desc-h { font-size: 12px; font-weight: 600; margin-top: 3px; }
+.p1c-bsl-rules__desc-p, .p1c-bsl-rules__desc-li > span { white-space: pre-wrap; }
+.p1c-bsl-rules__desc-li { display: flex; gap: 6px; }
+.p1c-bsl-rules__desc-li::before { content: "•"; flex: 0 0 auto; opacity: .5; }
+.p1c-bsl-rules__desc-li > span { flex: 1 1 auto; min-width: 0; }
+.p1c-bsl-rules__desc-code {
+  margin: 0; padding: 6px 8px; border-radius: 6px; background: rgba(0,0,0,.26);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere;
+}
 .p1c-bsl-rules__empty { font-size: 11.5px; opacity: .6; padding: 6px 2px; }
 
 .p1c-details { border-top: 1px dashed var(--p1c-border); padding-top: 10px; }
@@ -1055,11 +1078,35 @@ window.__ModuleLoader__.load({
         ],
       });
 
+      // Уровни — ровно те, что отдаёт анализатор: error, warning, info, hint.
+      // Старые слова SonarQube (blocker/critical/major) остаются на случай
+      // чужого каталога.
       const severityTone = (value) => {
         const text = String(value || "").toLowerCase();
-        if (text === "blocker" || text === "critical") return "p1c-text--err";
-        if (text === "major") return "p1c-text--warn";
-        return "";
+        if (text === "error" || text === "blocker" || text === "critical") return "p1c-bsl-rules__sev--error";
+        if (text === "warning" || text === "major") return "p1c-bsl-rules__sev--warning";
+        if (text === "info" || text === "information" || text === "minor") return "p1c-bsl-rules__sev--info";
+        return "p1c-bsl-rules__sev--hint";
+      };
+
+      // Описание правила приходит блоками: заголовок, абзац, пункт, пример кода.
+      // Примеры — отдельным моноширинным блоком, текст — абзацами.
+      const descBlocks = (rule) => {
+        const blocks = Array.isArray(rule.blocks) && rule.blocks.length
+          ? rule.blocks
+          : [{ kind: "p", text: rule.description || "Описание не заполнено" }];
+        return blocks.map((block, index) => {
+          if (block.kind === "h") return jsx("div", { key: index, className: "p1c-bsl-rules__desc-h", children: block.text });
+          if (block.kind === "code") return jsx("pre", { key: index, className: "p1c-bsl-rules__desc-code", children: block.text });
+          if (block.kind === "li") {
+            return jsx("div", {
+              key: index,
+              className: "p1c-bsl-rules__desc-li",
+              children: jsx("span", { children: block.text }),
+            });
+          }
+          return jsx("div", { key: index, className: "p1c-bsl-rules__desc-p", children: block.text });
+        });
       };
 
       const body = !data
@@ -1154,10 +1201,7 @@ window.__ModuleLoader__.load({
                       jsx("div", {
                         key: "desc",
                         className: "p1c-bsl-rules__scroll",
-                        children: jsx("div", {
-                          className: "p1c-bsl-rules__desc",
-                          children: current.description || "Описание не заполнено",
-                        }),
+                        children: jsx("div", { className: "p1c-bsl-rules__desc", children: descBlocks(current) }),
                       }),
                     ]
                   : jsx("div", { className: "p1c-bsl-rules__empty", children: "Выберите правило" }),
@@ -1403,6 +1447,8 @@ window.__ModuleLoader__.load({
 
       // Ручной запуск: файл или папка относительно выгрузки. Папку раскрывает
       // хост, поэтому в поле можно указать «CommonModules» целиком.
+      // Итог проговаривается словами: «ноль замечаний» без числа проверенных
+      // модулей читалось как «кнопка ничего не сделала».
       const runCheck = async () => {
         const wanted = manualPath.trim();
         if (!wanted) return;
@@ -1414,8 +1460,22 @@ window.__ModuleLoader__.load({
           });
           setData((current) => ({ ...(current || {}), last: result }));
           setError("");
+          const checked = (result.files || []).length;
+          const found = (result.findings || []).length;
+          showToast(
+            "Проверено " +
+              checked +
+              " " +
+              plural(checked, ["модуль", "модуля", "модулей"]) +
+              ", " +
+              found +
+              " " +
+              plural(found, ["замечание", "замечания", "замечаний"]),
+            { ok: true },
+          );
         } catch (cause) {
           setError(cause.message);
+          showToast(cause.message);
         } finally {
           setRunning(false);
         }
@@ -1521,6 +1581,9 @@ window.__ModuleLoader__.load({
       if (!last) {
         return shell([
           manualBlock,
+          // Отказ проверки раньше жил только в ветке с прошлым прогоном: первый
+          // запуск с неверным путём ничего не показывал вообще.
+          error ? jsx("div", { className: "p1c-note p1c-note--warn", children: error }) : null,
           jsx("div", {
             className: "p1c-note",
             children: "Проверок ещё не было. Укажите файл или папку выше либо попросите агента проверить файл.",
@@ -1656,6 +1719,9 @@ window.__ModuleLoader__.load({
 
       return shell([
         manualBlock,
+        // Отказ показывается сразу под полем: в конце списка замечаний он был
+        // не виден без прокрутки, и провал проверки читался как «ничего не произошло».
+        error ? jsx("div", { className: "p1c-note p1c-note--warn", children: error }) : null,
         last.metadata && last.metadata.symbolsAvailable === false
           ? jsx("div", { className: "p1c-note p1c-note--warn", children: last.metadata.note })
           : null,
@@ -1697,7 +1763,6 @@ window.__ModuleLoader__.load({
               : null,
           ],
         }),
-        error ? jsx("div", { className: "p1c-note p1c-note--warn", children: error }) : null,
       ]);
     }
 

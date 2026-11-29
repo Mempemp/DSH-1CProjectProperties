@@ -4,7 +4,7 @@
 // соседних модулях: здесь только разбор запроса, чтение параметров проекта и
 // единый вид ответа.
 import { existsSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { acceptFindings, loadAccepted, restoreFindings } from "./acceptance.js";
 import { categories, catalog } from "./catalog.js";
 import { checkFiles, loadLast } from "./check.js";
@@ -97,8 +97,12 @@ function normalizeEntry(dumpRoot, projectPath, text) {
   return candidates[0];
 }
 
+// Возвращает разобранные модули и пути, которых в выгрузке нет. Молча
+// проглоченный путь читался как «проверка прошла, замечаний нет», хотя
+// проверять было нечего: отказ должен называть и путь, и каталог выгрузки.
 function expandFiles(dumpRoot, projectPath, entries) {
-  const out = [];
+  const files = [];
+  const missing = [];
   for (const entry of entries) {
     const text = String(entry || "").trim();
     if (!text) continue;
@@ -107,17 +111,23 @@ function expandFiles(dumpRoot, projectPath, entries) {
     try {
       stat = statSync(absolute);
     } catch {
-      out.push(text);
+      missing.push(text);
       continue;
     }
     if (stat.isDirectory()) {
-      collectModules(absolute, dumpRoot, out, 0);
+      collectModules(absolute, dumpRoot, files, 0);
+      const inside = relative(dumpRoot, absolute);
+      if (inside.startsWith("..") || isAbsolute(inside)) missing.push(text);
       continue;
     }
     const inside = relative(dumpRoot, absolute);
-    out.push(inside.startsWith("..") ? text : inside.split("\\").join("/"));
+    if (inside.startsWith("..") || isAbsolute(inside)) {
+      missing.push(text);
+      continue;
+    }
+    files.push(inside.split("\\").join("/"));
   }
-  return out;
+  return { files, missing };
 }
 
 function projectOf(source) {
@@ -270,6 +280,7 @@ export function registerBslChecksRoutes(ctx, deps = {}) {
               type: rule.type,
               category: rule.category,
               description: rule.description,
+              blocks: rule.blocks,
               on: !off.has(rule.code),
             })),
           });
@@ -385,7 +396,17 @@ export function registerBslChecksRoutes(ctx, deps = {}) {
           const dumpDir = typeof params.dumpDir === "string" ? params.dumpDir : "";
           if (!dumpDir) return json(res, 400, { ok: false, error: "в проекте не задана выгрузка конфигурации" });
           const requested = Array.isArray(body.files) ? body.files.filter(Boolean) : [];
-          const files = expandFiles(dumpDir, projectPath, requested);
+          const { files, missing } = expandFiles(dumpDir, projectPath, requested);
+          if (missing.length) {
+            return json(res, 400, {
+              ok: false,
+              error:
+                "в выгрузке " + dumpDir + " нет " +
+                (missing.length === 1 ? "пути" : "путей") + " " +
+                missing.map((item) => "«" + item + "»").join(", ") +
+                ". Путь указывается от каталога выгрузки (как его копирует редактор: «Скопировать путь модуля»).",
+            });
+          }
           // Проверка всего проекта не входит в сценарий: агент проверяет файлы,
           // которые правит. Пустой список — ошибка вызова, а не полный обход.
           if (!files.length) {
