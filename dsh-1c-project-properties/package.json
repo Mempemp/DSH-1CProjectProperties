@@ -1,6 +1,6 @@
 {
   "name": "dsh-1c-project-properties",
-  "version": "0.15.14",
+  "version": "0.15.15",
   "description": "Параметры 1С в разрезе проекта и движок rlm: визард добавления проекта, проверка подключения внешним соединением, выгрузка/загрузка конфигурации, правила 1С, справка по платформе, MCP-сервер анализа кода rlm-tools-bsl",
   "keywords": [
     "1c",
@@ -43,8 +43,7 @@
     }
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.0.1",
-    "cordis": "^4.0.0-rc.7",
+    "@deepseek-ai/cordis": "^4.1.0",
     "react": "^18.2.0",
     "react-dom": "^18.2.0"
   }
