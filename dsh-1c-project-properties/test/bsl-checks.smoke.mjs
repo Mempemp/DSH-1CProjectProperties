@@ -52,7 +52,7 @@ writeFileSync(
 );
 
 console.log("каталог");
-check("210 правил", catalog().length === 210, catalog().length);
+check("228 правил", catalog().length === 228, catalog().length);
 check("11 категорий", categories().length === 11, categories().length);
 // Уровни — ровно те, что отдаёт анализатор: своего маппинга нет.
 check(
@@ -96,17 +96,18 @@ const DELIVERY_OFF = [
   "ExcessiveAutoTestCheck",
   "MissingSpace",
   "MultilingualStringHasAllDeclaredLanguages",
+  "MultilingualStringHasEmptyTranslation",
   "MultilingualStringUsingWithTemplate",
   "SpaceAtStartComment",
   "UsingObjectNotAvailableUnix",
 ];
 const recommended = presetsModule.resolvePreset("recommended").preset;
 check(
-  "поставка: те же 10 правил",
+  "поставка: те же 11 правил",
   [...presetsModule.RECOMMENDED_OFF].sort().join(",") === DELIVERY_OFF.join(","),
   presetsModule.RECOMMENDED_OFF.join(","),
 );
-check("поставка: включено 200 из 210", 210 - recommended.off.length === 200, 210 - recommended.off.length);
+check("поставка: включено 217 из 228", 228 - recommended.off.length === 217, 228 - recommended.off.length);
 check("поставка: файл-первоисточник на месте", existsSync(join(here, "..", "lib", "bsl-checks", "presets", "recommended.md")));
 console.log("конфигурация для анализатора");
 const dumpCfg = syncResidentConfig({ dumpRoot: dump, off: [] });
@@ -196,10 +197,10 @@ const base = "http://127.0.0.1:" + server.address().port + "/1cprops/bsl-checks"
 const stateOn = await fetch(base + "/state?project=" + encodeURIComponent(project)).then((r) => r.json());
 check("состояние отдаёт включённые проверки", stateOn.enabled === true);
 check("состояние перечисляет наборы", Array.isArray(stateOn.presets) && stateOn.presets.length >= 2);
-check("состояние знает про каталог", stateOn.catalog.total === 210, stateOn.catalog && stateOn.catalog.total);
+check("состояние знает про каталог", stateOn.catalog.total === 228, stateOn.catalog && stateOn.catalog.total);
 
 const rules = await fetch(base + "/rules?project=" + encodeURIComponent(project)).then((r) => r.json());
-check("каталог отдаётся с признаком включения", rules.ok && rules.rules.length === 210);
+check("каталог отдаётся с признаком включения", rules.ok && rules.rules.length === 228);
 check("выключенное правило помечено", rules.rules.some((rule) => rule.code === "MissingSpace" && rule.on === false));
 check(
   "окно правил получает описание блоками",

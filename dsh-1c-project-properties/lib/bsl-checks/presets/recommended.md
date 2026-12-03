@@ -1,9 +1,9 @@
 # Пресет проверок BSL: Рекомендуемый (мой)
 
-- дата: 2026-11-03
-- анализатор: bsl-analyzer 0.4.3, всего правил 210
+- дата: 2026-12-03
+- анализатор: bsl-analyzer 0.4.7, всего правил 228
 - порог показа: Показывать: всё
-- включено: 200, выключено: 10
+- включено: 217, выключено: 11
 
 ## Выключенные правила
 
@@ -19,6 +19,7 @@
 | `MultilingualStringHasAllDeclaredLanguages` | Есть локализованный текст для всех заявленных в конфигурации языков | MINOR |  |
 | `MultilingualStringUsingWithTemplate` | Частично локализованный текст используется в функции СтрШаблон | MAJOR |  |
 | `UsingObjectNotAvailableUnix` | Использование объектов недоступных в Unix системах | CRITICAL |  |
+| `MultilingualStringHasEmptyTranslation` | Объявленный язык с пустым переводом | MINOR | мультиязычность: правило про пустой перевод в заявленном языке |
 
 ## Включённые правила
 
@@ -43,7 +44,7 @@
 - `SetPrivilegedMode` — Использование привилегированного режима (MAJOR)
 - `UnsafeFindByCode` — Небезопасное использование метода НайтиПоКоду() (MAJOR)
 
-### Запросы и SQL (31)
+### Запросы и SQL (37)
 
 - `SelfAssign` — Присвоение переменной самой себе (MAJOR)
 - `ThisObjectAssign` — Присвоение значения свойству ЭтотОбъект (BLOCKER)
@@ -77,7 +78,13 @@
 - `UsingLikeInQuery` — Использование 'ПОДОБНО' в запросе (MAJOR)
 - `VirtualTableCallWithoutParameters` — Обращение к виртуальной таблице без параметров (MAJOR)
 
-### Метаданные и формы (23)
+- `LocalCallWithQueryInCycle` — Вызов метода с запросом в цикле (MAJOR)
+- `UnavailableAliasInQuery` — Недоступный псевдоним внешнего запроса (BLOCKER)
+- `QueryConditionWithoutIndex` — Несоответствие индексов и условий запроса (MAJOR)
+- `QueryOrderByDocumentDate` — Упорядочивание по дате документа в запросе (MAJOR)
+- `UnknownQueryFunction` — Функция не найдена в языке запросов (MAJOR)
+- `RegisterRecorderFieldInQuery` — Чтение реквизита документа-регистратора в запросе к регистру (MAJOR)
+### Метаданные и формы (29)
 
 - `FormDataToValue` — Использование метода ДанныеФормыВЗначение (INFO)
 - `UsingThisForm` — Использование устаревшего свойства "ЭтаФорма" (MINOR)
@@ -103,7 +110,13 @@
 - `PlatformMemberHiddenByCompatibilityMode` — Элемент платформы скрыт режимом совместимости (MAJOR)
 - `ModuleAccessibility` — Обращение к коду, недоступному в контексте исполнения (MAJOR)
 
-### Методы и параметры (35)
+- `ObjectModifiedInOnWrite` — Изменение реквизитов объекта в обработчике ПриЗаписи (MAJOR)
+- `PostingWhileDataExchangeLoading` — Режим проведения при записи в режиме загрузки данных (CRITICAL)
+- `FormDataHasNoMetadataMethod` — У данных формы нет метода Метаданные() (CRITICAL)
+- `AtClientAtServerFormMethod` — Метод формы с директивой &НаКлиентеНаСервере (CRITICAL)
+- `FormEventHandlerDirective` — Директива обработчика события формы (CRITICAL)
+- `UnboundFormEventHandler` — Несвязанный обработчик события формы (CRITICAL)
+### Методы и параметры (36)
 
 - `NonExportMethodsInApiRegion` — Неэкспортные методы в областях ПрограммныйИнтерфейс и СлужебныйПрограммныйИнтерфейс (MAJOR)
 - `NestedFunctionInParameters` — Инициализация параметров методов и конструкторов вызовом вложенных методов (MINOR)
@@ -141,6 +154,7 @@
 - `UnresolvedMethodCall` — Вызов неразрешённого метода (MAJOR)
 - `MismatchedArgCount` — Несовпадение количества аргументов (MAJOR)
 
+- `BuiltinFunctionNameAsDeclaration` — Имя встроенной функции как имя объявляемой функции (BLOCKER)
 ### Оформление кода (12)
 
 - `ConsecutiveEmptyLines` — Подряд идущие пустые строки (INFO)
@@ -156,7 +170,7 @@
 - `Typo` — Опечатка (INFO)
 - `TypeMismatchByDocComment` — Несоответствие типов по описанию (INFO)
 
-### Переменные и циклы (29)
+### Переменные и циклы (30)
 
 - `MagicNumber` — Магические числа (MINOR)
 - `MagicDate` — Магические даты (MINOR)
@@ -188,7 +202,8 @@
 - `UnresolvedMetadataPath` — Строка называет отсутствующий объект метаданных (MAJOR)
 - `UninitializedLocalVariable` — Неинициализированная локальная переменная (MAJOR)
 
-### Платформа и совместимость (21)
+- `PossiblyUndefinedValue` — Значение может быть Неопределено (INFO)
+### Платформа и совместимость (22)
 
 - `MissingCodeTryCatchEx` — Блок «Исключение» подавляет ошибку (MAJOR)
 - `MissingTempStorageDeletion` — Отсутствует удаление данных из временного хранилища после использования (CRITICAL)
@@ -212,13 +227,16 @@
 - `GlobalPropertyNotWritable` — Присваивание свойству глобального контекста (MAJOR)
 - `UnavailableInEnvironment` — Обращение к API, недоступному в контексте исполнения (MAJOR)
 
-### Прочее (4)
+- `TypeNameComparedAsText` — Сравнение с текстом имени типа (MAJOR)
+### Прочее (6)
 
 - `WeavingAnnotationNotApplicable` — Неприменимая аннотация перехвата (MAJOR)
 - `WeavingSignatureMismatch` — Несоответствие сигнатуры перехватчика (MAJOR)
 - `TypeMismatch` — Несоответствие типов (MAJOR)
 - `UnknownTypeInNew` — Неизвестный тип в конструкторе (MAJOR)
 
+- `StructureKeyIsNotIdentifier` — Ключ структуры не является идентификатором (CRITICAL)
+- `ValueIsFilledOfBoolean` — ЗначениеЗаполнено от Булево (MAJOR)
 ### Синтаксис и ошибки (18)
 
 - `ParseError` — Ошибка разбора исходного кода (CRITICAL)

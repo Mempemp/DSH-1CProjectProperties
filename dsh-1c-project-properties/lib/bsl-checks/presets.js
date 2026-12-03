@@ -15,7 +15,7 @@ import { join, resolve } from "node:path";
 import { catalog } from "./catalog.js";
 
 // Состав поставки согласован с заказчиком 03.11.2026 и зафиксирован файлом
-// lib/bsl-checks/presets/recommended.md. Выключено десять правил: типографика
+// lib/bsl-checks/presets/recommended.md. Выключено одиннадцать правил: типографика
 // вроде пробелов и канонического написания, запрещённые слова, проверки
 // АвтоТест и мультиязычности, Unix-специфика. Всё остальное включено, порог
 // показа — «всё»: набор задуман как полный, а не как «важное и выше».
@@ -30,6 +30,7 @@ export const RECOMMENDED_OFF = [
   "MultilingualStringHasAllDeclaredLanguages",
   "MultilingualStringUsingWithTemplate",
   "UsingObjectNotAvailableUnix",
+  "MultilingualStringHasEmptyTranslation",
 ];
 
 export const BUILTIN_PRESETS = [

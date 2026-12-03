@@ -12,14 +12,14 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, sta
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
-export const ENGINE_VERSION = "0.4.3";
+export const ENGINE_VERSION = "0.4.7";
 
 const ASSETS = {
   "win32-x64": {
     name: "bsl-analyzer-app-windows-amd64.exe",
     binary: "bsl-analyzer-app.exe",
-    sha256: "de41a2d10fb69935041bbfcaddfb3a6d4e6ead544c110cdb3ed1fbb3f248fc06",
-    size: 79462912,
+    sha256: "15487b174cb13e334f3daffeeabbdaa3fe4e74735eecafb6f26ed294a36b3b95",
+    size: 81305088,
   },
   "darwin-arm64": { name: "bsl-analyzer-app-darwin-arm64", binary: "bsl-analyzer-app", sha256: "", size: 0 },
   "linux-x64": { name: "bsl-analyzer-app-linux-amd64", binary: "bsl-analyzer-app", sha256: "", size: 0 },
