@@ -8,8 +8,9 @@
 //
 // Накладывается после каждой установки пакета (uv tool install возвращает исходные файлы) и при
 // первом обращении, если пакет уже стоит. Идемпотентен: повторный запуск ничего не добавляет и
-// ничего не портит. Апстрим (Dach-Coin/rlm-tools-bsl) правку пока не принял — PR #51 открыт,
-// поэтому патч снимается сам, когда rglob в пакете больше не встречается.
+// ничего не портит. Апстрим (Dach-Coin/rlm-tools-bsl) взял правку на себя: в ближайшем релизе
+// index build/update/info будут учитывать .gitignore, а отслеживаемый модуль попадёт в индекс.
+// После такого релиза rglob в пакете не останется — патч сам станет пустышкой (`state: "ready"`).
 import { copyFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -75,6 +76,8 @@ export function patchIndexWalk(toolDir, serverName, log) {
       const path = join(dir, name);
       if (!existsSync(path)) continue;
       const before = readFileSync(path, "utf8");
+      // Апстрим уже обходит через .gitignore: подменять нечего, чужой код не трогаем.
+      if (!before.includes('rglob("*.bsl")')) continue;
       let after = before;
       if (!after.includes(IMPORT_LINE)) {
         // Импорт ставится после блока __future__: раньше него Python его не примет.

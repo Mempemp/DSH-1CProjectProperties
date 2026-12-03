@@ -42,6 +42,23 @@ const second = patchIndexWalk(toolDir, "rlm-tools-bsl");
 check("второй вызов — ready, ничего не меняет", second.state === "ready" && second.replaced === 0, JSON.stringify(second));
 check("файл не переписан", readFileSync(join(pkg, "bsl_index.py"), "utf8") === patched);
 
+// Апстрим выпустил свою правку: rglob в движке больше нет — патч обязан стать пустышкой.
+const toolDir2 = join(root, "tool2");
+const pkg2 = join(toolDir2, "rlm-tools-bsl", "Lib", "site-packages", "rlm_tools_bsl");
+mkdirSync(pkg2, { recursive: true });
+const upstreamSource = [
+  "from __future__ import annotations",
+  "",
+  "def collect(base_path):",
+  "    return sorted(gitignore_walk(base_path, '.bsl'))",
+  "",
+].join("\n");
+writeFileSync(join(pkg2, "bsl_index.py"), upstreamSource, "utf8");
+writeFileSync(join(pkg2, "cli.py"), 'rows = sorted(gitignore_walk(base_path, ".bsl"))\n', "utf8");
+const fixed = patchIndexWalk(toolDir2, "rlm-tools-bsl");
+check("после правки апстрима — ready, без подмен", fixed.state === "ready" && fixed.replaced === 0, JSON.stringify({state: fixed.state, replaced: fixed.replaced}));
+check("код движка не тронут", readFileSync(join(pkg2, "bsl_index.py"), "utf8") === upstreamSource);
+
 rmSync(root, { recursive: true, force: true });
 console.log(failed === 0 ? "\nвсе проверки прошли" : `\nпровалов: ${failed}`);
 process.exit(failed === 0 ? 0 : 1);
