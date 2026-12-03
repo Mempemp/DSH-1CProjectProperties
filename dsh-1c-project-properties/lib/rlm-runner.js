@@ -10,6 +10,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readSync, readdirSync, read
 import { spawn, spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
+import { patchIndexWalk } from "./rlm-fastwalk.js";
 
 const ROUTE = "/rlm";
 const SERVER_NAME = "rlm-tools-bsl";
@@ -675,6 +676,17 @@ function runToLog(command, args, options = {}) {
   });
 }
 
+// Патч обхода индекса: движок ищет модули через rglob, а сборочные каталоги (.pnpm-store,
+// node_modules) лежат рядом с выгрузкой и растягивают проверку свежести на минуты. Патч ставится
+// после установки и перед запуском; повторный вызов ничего не меняет.
+function applyIndexWalkPatch(rt) {
+  try {
+    const result = patchIndexWalk(TOOL_DIR, SERVER_NAME, (message) => logInfo(rt, message));
+    if (result.state === "failed") logInfo(rt, `патч обхода индекса не лёг: ${result.error ?? "неизвестная причина"}`);
+  } catch (error) {
+    logInfo(rt, `патч обхода индекса не лёг: ${error?.message || String(error)}`);
+  }
+}
 // Автоустановка rlm-tools-bsl в папку плагина: uv берётся из PATH, при отсутствии — ставится
 // официальным скриптом внутрь bin/, затем инструмент ставится с каталогами внутри DIR.
 async function autoInstall(rt) {
@@ -711,6 +723,7 @@ async function autoInstall(rt) {
       rt.lastError = `установка ${SERVER_NAME} не удалась (код ${result.code}); вывод — в хвосте лога (если включена файловая песочница DSH — разрешите запись в ${DIR})`;
       return "";
     }
+    applyIndexWalkPatch(rt);
     const installed = detectCommand(true);
     if (!installed) rt.lastError = `установка прошла, но исполняемый файл не найден в ${TOOL_BIN_DIR}`;
     return installed;
@@ -805,6 +818,7 @@ async function startServer(rt) {
       return snapshot(rt);
     }
 
+    applyIndexWalkPatch(rt);
     mkdirSync(dirname(LOG_FILE), { recursive: true });
     try {
       if (statSync(LOG_FILE).size > LOG_ROTATE_BYTES) renameSync(LOG_FILE, LOG_FILE + ".1");
