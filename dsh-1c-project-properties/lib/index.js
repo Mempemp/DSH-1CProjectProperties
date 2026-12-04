@@ -910,6 +910,92 @@ function listProjects(ctx, common) {
   return projects;
 }
 
+/** Транслит для алиаса `repo`: кириллические имена папок в алиас не годятся. */
+const REPO_ALIAS_MAP = {
+  а: "a", б: "b", в: "v", г: "g", д: "d", е: "e", ё: "e", ж: "zh", з: "z", и: "i",
+  й: "y", к: "k", л: "l", м: "m", н: "n", о: "o", п: "p", р: "r", с: "s", т: "t",
+  у: "u", ф: "f", х: "h", ц: "c", ч: "ch", ш: "sh", щ: "sch", ъ: "", ы: "y", ь: "",
+  э: "e", ю: "yu", я: "ya",
+};
+
+/**
+ * Алиас проекта для параметра `repo` у bsl-context-rs: имя папки латиницей.
+ * @param {string} title имя проекта или папки
+ */
+export function projectRepoAlias(title) {
+  const latin = String(title || "")
+    .toLowerCase()
+    .split("")
+    .map((char) => REPO_ALIAS_MAP[char] ?? char)
+    .join("");
+  const cleaned = latin.replace(/[^a-z0-9._-]+/g, "-").replace(/^[-.]+|[-.]+$/g, "");
+  return cleaned || "project";
+}
+
+/**
+ * Источники имён конфигурации для сервера справки: по одному на проект с папкой
+ * выгрузки. Сервер один на профиль, поэтому алиас проекта уходит в `repo`, а корень
+ * (`root`) — та самая выгрузка, которую видит пользователь в параметрах проекта.
+ * Без этого `validate_module` проверяет только платформу и молчит об этом.
+ * @param {{ extraProjects: string[] }} common общие значения плагина
+ * @param {object} [registry] реестр рабочих папок (в тестах — фикстура)
+ */
+export function platformSymbolSources(common, registry = workspaceRegistry) {
+  const sources = [];
+  const used = new Set();
+  for (const entry of listProjects({ workspaceRegistry: registry }, common)) {
+    const dumpDir = String(readParams(entry.path).params.dumpDir || "").trim();
+    if (!dumpDir || !isDirectory(dumpDir)) continue;
+    const base = projectRepoAlias(entry.title || basename(entry.path));
+    let alias = base;
+    for (let n = 2; used.has(alias); n += 1) alias = `${base}-${n}`;
+    used.add(alias);
+    sources.push({
+      repo: alias,
+      kind: "lite",
+      root: canonical(dumpDir),
+      dbPath: join(PLATFORM_CONTEXT_DATA_DIR, `${alias}_lite.db`),
+      project: entry.path,
+    });
+  }
+  return sources;
+}
+
+/** Отметка в AGENTS.md: по ней видно, что файл развернули мы, а не человек. */
+const RULES_MARK = "<!-- managed by dsh-1c-project-properties: 1c-rules -->";
+
+/** Обход проектов — один раз за запуск плагина. */
+let rulesRefreshStarted = false;
+
+/**
+ * Обновить правила в проектах, куда мы их уже раскладывали. Текст правил живёт в
+ * пакете плагина, поэтому после обновления плагина в проектах остаётся старая
+ * версия — а агент читает именно её. Файлы, которые человек правил, остаются его:
+ * раскладка перезаписывает только то, что мы записали сами.
+ */
+function refreshDeployedRules() {
+  if (rulesRefreshStarted) return;
+  rulesRefreshStarted = true;
+  let common;
+  try {
+    common = readCommon();
+  } catch (error) {
+    console.error("[1c-props] правила: настройки не прочитались — " + (error?.message || error));
+    return;
+  }
+  for (const entry of listProjects({ workspaceRegistry }, common)) {
+    const agents = join(entry.path, "AGENTS.md");
+    try {
+      if (!existsSync(agents) || !readFileSync(agents, "utf8").includes(RULES_MARK)) continue;
+      const result = deployRules({ dshHome: DSH_HOME, projectPath: entry.path });
+      const written = (result.files || []).filter((file) => file.status === "written").length;
+      if (written > 0) console.log(`[1c-props] правила обновлены: ${entry.path} (${written})`);
+    } catch (error) {
+      console.error(`[1c-props] правила не обновились: ${entry.path}: ${error?.message || error}`);
+    }
+  }
+}
+
 function describeProject(entry, common) {
   const info = readParams(entry.path);
   const platformPath = info.params.platformPath;
@@ -1200,6 +1286,9 @@ const managerBridge = { service: null, url: "", registered: false, dispose: null
 /** Очередь запусков: смена пути не должна теряться в уже идущем запуске. */
 let platformContextQueue = Promise.resolve();
 
+/** Реестр рабочих папок из apply: по нему строятся источники имён конфигурации. */
+let workspaceRegistry = null;
+
 function managerService() {
   return managerBridge.service;
 }
@@ -1360,9 +1449,11 @@ function ensurePlatformContext({ restart = false } = {}) {
       }
       return result;
     }
+    // Источники имён конфигурации: по одному на проект, у которого задана выгрузка.
+    const symbolSources = platformSymbolSources(common);
     const result = restart
-      ? await restartPlatformContext({ dataDir: PLATFORM_CONTEXT_DATA_DIR, platformPath: dir })
-      : await startPlatformContext({ dataDir: PLATFORM_CONTEXT_DATA_DIR, platformPath: dir });
+      ? await restartPlatformContext({ dataDir: PLATFORM_CONTEXT_DATA_DIR, platformPath: dir, symbolSources })
+      : await startPlatformContext({ dataDir: PLATFORM_CONTEXT_DATA_DIR, platformPath: dir, symbolSources });
     try {
       await publishPlatformContext(result);
     } catch (error) {
@@ -1650,6 +1741,12 @@ async function publishNaparnik({ restart = false } = {}) {
 }
 
 export function apply(ctx) {
+  // Реестр рабочих папок нужен и маршрутам, и запуску сервера справки: по нему
+  // строятся источники имён конфигурации (по одному на проект с выгрузкой).
+  workspaceRegistry = ctx.workspaceRegistry ?? null;
+  // Правила в проектах обновляем сами: без этого после обновления плагина агент
+  // читает старую версию. Отложенно — проекты к этому моменту уже загружены.
+  setTimeout(refreshDeployedRules, 5000).unref?.();
   // Проверки кода: свои роуты рядом с параметрами проекта. Движок поднимается
   // по первому запросу, отдельного состояния при старте нет.
   registerBslChecksRoutes(ctx, {

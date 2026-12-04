@@ -7,7 +7,7 @@
 // проверяет, что процесс действительно гасится. Если на машине не установлена
 // платформа 1С, тест проверяет только разбор путей и запуск без пути — это
 // штатное состояние первой установки.
-import { existsSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -16,11 +16,15 @@ const here = dirname(fileURLToPath(import.meta.url));
 const moduleUrl = pathToFileURL(resolve(here, "..", "lib", "platform-context.js")).href;
 const {
   PLATFORM_CONTEXT_SERVER,
+  buildPlatformContextConfig,
+  foreignConfigParts,
+  newestFileTime,
   platformContextStatus,
   platformDirFrom,
   restartPlatformContext,
   startPlatformContext,
   stopPlatformContext,
+  symbolSourceStale,
 } = await import(moduleUrl);
 
 const work = join(tmpdir(), "dsh-1c-platform-context-test-" + process.pid);
@@ -98,6 +102,67 @@ if (platform) {
   check("каталог bin принят", platformDirFrom(platform).dir === platform);
   check("каталог версии принят", platformDirFrom(dirname(platform)).dir === platform);
   check("файл 1cv8.exe принят", platformDirFrom(join(platform, "1cv8.exe")).dir === platform);
+}
+
+console.log("конфиг с источником имён");
+{
+  const text = buildPlatformContextConfig({
+    dir: join(work, "cfg"),
+    platformPath: platform || "",
+    port: 8007,
+    symbolSources: [{ repo: "hrm1", kind: "lite", root: "D:/Work/hrm1", dbPath: "C:/data/hrm1_lite.db" }],
+  });
+  check("секция [[symbol_sources]] записана", text.includes("[[symbol_sources]]"));
+  check("алиас проекта в repo", text.includes('repo = "hrm1"'));
+  check("корень выгрузки в root", text.includes("root = 'D:/Work/hrm1'"));
+  check("база индекса в db_path", text.includes("db_path = 'C:/data/hrm1_lite.db'"));
+  const badOrder = text.indexOf("[[symbol_sources]]") < text.indexOf("port =");
+  check("ключи верхнего уровня идут до таблицы", badOrder === false);
+
+  const previous = [
+    'host = "127.0.0.1"',
+    "port = 8007",
+    "allowed_hosts = ['127.0.0.1']",
+    "",
+    "[[symbol_sources]]",
+    'repo = "manual"',
+    'kind = "lite"',
+    "root = 'D:/Manual'",
+  ].join("\n");
+  const again = buildPlatformContextConfig(
+    { dir: join(work, "cfg"), platformPath: "", port: 8008, symbolSources: [] },
+    previous,
+  );
+  check("чужой ключ верхнего уровня сохранён", again.includes("allowed_hosts = ['127.0.0.1']"));
+  check("чужая секция источника сохранена", again.includes('repo = "manual"'));
+  check("наш port перезаписан", again.includes("port = 8008") && !again.includes("port = 8007"));
+  check("порт из настроек не задвоен", again.split("port =").length === 2);
+  const parts = foreignConfigParts(previous);
+  check("разбор чужого файла: ключи и секции раздельно", parts.head.length === 1 && parts.tail.length >= 4);
+}
+
+
+console.log("устаревание базы имён");
+{
+  const dump = join(work, "dump");
+  mkdirSync(join(dump, "CommonModules", "Тест", "Ext"), { recursive: true });
+  writeFileSync(join(dump, "CommonModules", "Тест", "Ext", "Module.bsl"), "Процедура Тест()\nКонецПроцедуры\n");
+  mkdirSync(join(dump, ".git"), { recursive: true });
+  writeFileSync(join(dump, ".git", "HEAD"), "ref: refs/heads/main\n");
+  const dbPath = join(work, "symbols_lite.db");
+  check("базы нет — пересборка нужна", symbolSourceStale({ root: dump, dbPath }) === true);
+  writeFileSync(dbPath, "db");
+  check("время самого свежего файла найдено", newestFileTime(dump) > 0);
+  const future = new Date(Date.now() + 60_000);
+  utimesSync(dbPath, future, future);
+  check("база свежее выгрузки — пересборка не нужна", symbolSourceStale({ root: dump, dbPath }) === false);
+  const later = new Date(Date.now() + 120_000);
+  utimesSync(join(dump, "CommonModules", "Тест", "Ext", "Module.bsl"), later, later);
+  check("выгрузка новее базы — пересборка нужна", symbolSourceStale({ root: dump, dbPath }) === true);
+  const head = join(dump, ".git", "HEAD");
+  const futureHead = new Date(Date.now() + 300_000);
+  utimesSync(head, futureHead, futureHead);
+  check(".git не участвует в обходе выгрузки", newestFileTime(dump) < futureHead.getTime());
 }
 
 console.log("запуск без пути (первая установка)");

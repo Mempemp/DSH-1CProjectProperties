@@ -4033,12 +4033,19 @@ window.__ModuleLoader__.load({
               ? "Запущен, индекс платформы не собран"
               : "Не запущен";
         const stats = info.indexStats || {};
+        const sources = Array.isArray(info.symbolSources) ? info.symbolSources : [];
+        const sourceState = info.indexing
+          ? " Собирается индекс имён: " + info.indexing.repo + (info.indexing.error ? " (ошибка: " + info.indexing.error + ")." : ".")
+          : "";
         const details = [
           info.platformError || "",
           info.error || "",
           info.indexLoaded
             ? "В индексе: типов " + (stats.types || 0) + ", перечислений " + (stats.enum_types || 0) + "."
             : "",
+          sources.length
+            ? "Имена конфигурации: " + sources.map((source) => source.repo).join(", ") + "." + sourceState
+            : "Имена конфигурации: источника нет — validate_module проверяет только платформу.",
           info.url
             ? "Адрес: " + info.url + (info.managerRegistered ? " — отдан MCP-менеджеру." : " — менеджеру не отдан.")
             : "",
