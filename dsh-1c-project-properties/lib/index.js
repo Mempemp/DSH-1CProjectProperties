@@ -1253,6 +1253,23 @@ function runComCheck(platformExe, connectionString) {
 const MCP_MANAGER_STORE = join(DSH_HOME, "@wingsky-1", "dsh-mcp-manager", "mcp.json");
 
 function listMcpServers() {
+  // 0.3: серверы (и строки профиля, и регистрации плагинов) читает штатный
+  // менеджер; файл нашего прежнего менеджера смотрим только без него.
+  const service = managerBridge.service;
+  if (service && typeof service.list === "function" && typeof service.getStatus !== "function" && typeof service.registerServer !== "function") {
+    try {
+      const servers = service.list()
+        .filter((view) => view && typeof view.name === "string" && view.name.trim())
+        .map((view) => ({
+          name: view.name.trim(),
+          enabled: view.status?.state !== "disabled",
+          configured: view.configured === true
+        }));
+      return { ok: true, available: true, file: "@deepseek-ai/dsh-mcp-manager", servers };
+    } catch {
+      // недоступный менеджер — отвечаем по старому хранилищу
+    }
+  }
   const raw = readJson(MCP_MANAGER_STORE);
   if (!raw || !Array.isArray(raw.servers)) {
     return { ok: true, available: false, file: MCP_MANAGER_STORE, servers: [] };

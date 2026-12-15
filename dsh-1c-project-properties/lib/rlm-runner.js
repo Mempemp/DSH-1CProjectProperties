@@ -334,6 +334,67 @@ function storeEntry(target, url) {
   return entry;
 }
 
+// Нативный менеджер 0.3: register(name, entry) + list(), без прежних
+// registerServer/getStatus/reconnect. Сервер живёт, пока плагин держит
+// регистрацию, и не требует строки в mcp.json и перезапуска десктопа.
+function nativeManager(rt) {
+  let manager = null;
+  try {
+    manager = rt.ctx?.get?.(MANAGER_SERVICE) ?? null;
+  } catch {
+    return null;
+  }
+  if (!manager) return null;
+  if (typeof manager.register !== "function" || typeof manager.list !== "function") return null;
+  if (typeof manager.getStatus === "function" || typeof manager.registerServer === "function") return null;
+  return manager;
+}
+
+function registerInNativeManager(rt, url) {
+  const manager = nativeManager(rt);
+  if (manager === null) return null;
+  if (rt.mcpNativeDispose !== null) {
+    return [{ manager: "@deepseek-ai/dsh-mcp-manager", file: "", action: "unchanged" }];
+  }
+  if (rt.mcpNativeConfigured) {
+    return [{ manager: "@deepseek-ai/dsh-mcp-manager", file: "", action: "configured" }];
+  }
+  try {
+    const dispose = manager.register(MCP_SERVER_NAME, { transport: "streamable-http", url });
+    rt.mcpNativeDispose = typeof dispose === "function" ? dispose : null;
+    return [{ manager: "@deepseek-ai/dsh-mcp-manager", file: "", action: "registered" }];
+  } catch (error) {
+    const message = String(error?.message ?? error);
+    // Строка профиля с тем же именем уже объявляет сервер (в том числе после
+    // переноса старого mcp.json) — второй записи не делаем.
+    if (/already configured or registered/i.test(message)) {
+      rt.mcpNativeConfigured = true;
+      return [{ manager: "@deepseek-ai/dsh-mcp-manager", file: "", action: "configured" }];
+    }
+    return [{ manager: "@deepseek-ai/dsh-mcp-manager", file: "", error: message }];
+  }
+}
+
+// Снять нативную регистрацию: при остановке сервера запись не должна висеть
+// в менеджере мёртвой, при следующем старте register() вызовется заново.
+function releaseNativeRegistration(rt) {
+  if (rt.mcpNativeDispose !== null) {
+    try {
+      rt.mcpNativeDispose();
+    } catch {
+      // снятие регистрации не должно ломать остановку
+    }
+    rt.mcpNativeDispose = null;
+  }
+}
+
+// Один вход для обеих линий менеджера: нативный — через сервис, прежний — файлом.
+function installMcpRegistration(rt, url) {
+  const native = registerInNativeManager(rt, url);
+  if (native !== null) return native;
+  return registerInManagers(url);
+}
+
 // Прописывает сервер в хранилища менеджеров MCP: существующий файл либо файл менеджера,
 // найденного в профилях. Запись с нашим именем обновляется, остальные не трогаются.
 function registerInManagers(url) {
@@ -573,6 +634,10 @@ function createRuntime(ctx, config) {
     stopping: false,
     installing: false,
     mcpRegistration: [],
+    // Нативная регистрация в менеджере 0.3 (register/list): снимается вместе
+    // с остановкой сервера и восстанавливается при следующем старте.
+    mcpNativeDispose: null,
+    mcpNativeConfigured: false,
     lastError: null,
     lastExit: null,
     // Сторож: сколько автоперезапусков уже сделано и когда будет следующий.
@@ -798,7 +863,7 @@ async function startServer(rt) {
       rt.adopted = { pid: rlmProcessTop(owner?.pid), listener: owner?.pid ?? null };
       rt.version = existing.version;
       rt.startedAt = Date.now();
-      if (config.mcpAutoRegister) rt.mcpRegistration = registerInManagers(`http://${HOST}:${config.port}/mcp`);
+      if (config.mcpAutoRegister) rt.mcpRegistration = installMcpRegistration(rt, `http://${HOST}:${config.port}/mcp`);
       logInfo(rt, `сервер уже работает (pid ${rt.adopted.pid ?? "?"}), подключаюсь как внешний`);
       if (config.mcpAutoRegister) await syncManagerRecord(rt);
       return snapshot(rt);
@@ -879,7 +944,7 @@ async function startServer(rt) {
       await sleep(400);
     }
     if (rt.version && config.mcpAutoRegister) {
-      rt.mcpRegistration = registerInManagers(`http://${HOST}:${config.port}/mcp`);
+      rt.mcpRegistration = installMcpRegistration(rt, `http://${HOST}:${config.port}/mcp`);
       const touched = rt.mcpRegistration.filter((item) => item.action && item.action !== "unchanged").map((item) => item.manager);
       if (touched.length) logInfo(rt, "MCP-запись обновлена: " + touched.join(", "));
       await syncManagerRecord(rt);
@@ -931,6 +996,9 @@ async function stopServer(rt) {
     rt.version = null;
     rt.startedAt = null;
     rt.lastError = freed ? null : `порт ${config.port} всё ещё занят после остановки`;
+    releaseNativeRegistration(rt);
+    rt.mcpNativeConfigured = false;
+    rt.mcpRegistration = [];
     return snapshot(rt);
   } finally {
     rt.stopping = false;
