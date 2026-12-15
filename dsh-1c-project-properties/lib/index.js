@@ -16,11 +16,13 @@ import { deployRules, removeRules, rulesSummary } from "./rules-deploy.js";
 import { applyRlm, setMcpManager } from "./rlm-runner.js";
 import { registerBslChecksRoutes } from "./bsl-checks/router.js";
 import { MCP_SERVER_NAME, startChecksMcpServer } from "./bsl-checks/mcp.js";
+import { upsertManagedStoreEntry } from "./mcp-store.js";
 import { engineStatus } from "./bsl-checks/engine.js";
 import { callNaparnik, naparnikRuntime, startNaparnik, stopNaparnik } from "./naparnik.js";
 import { fetchBudget } from "./naparnik-public.js";
 import {
   PLATFORM_CONTEXT_SERVER,
+  PREFERRED_PORT,
   platformContextExe,
   platformContextStatus,
   restartPlatformContext,
@@ -1390,17 +1392,34 @@ async function reconnectManagedServer(service, name) {
 /** Готовый сервер — в менеджер; неготовый — снять оттуда. */
 async function publishPlatformContext(status) {
   const service = managerService();
-  if (!service) return;
   const wanted = status.running && status.indexLoaded && status.url ? status.url : "";
+  const PLATFORM_DESCRIPTION =
+    "Справка по API платформы 1С из установленной версии: типы, методы, свойства, " +
+    "конструкторы, значения перечислений и проверка BSL-кода против платформы.";
+
+  // Строка в mcp.json — объявление сервера, а не признак его готовности:
+  // панель «Пользовательские MCP-серверы» читает только хранилище, а регистрация
+  // в сервисе живёт в памяти менеджера. Не снимаем строку, когда сервер не
+  // отвечает: пропавшая строка скрыла бы проблему. Пустой путь к платформе —
+  // настройка не задана, а не сбой, поэтому строки тогда нет.
+  const configured = String(readCommon().platformPath || "").trim() !== "";
+  if (configured) {
+    upsertManagedStoreEntry({
+      name: PLATFORM_CONTEXT_SERVER,
+      url: status.url || "http://127.0.0.1:" + PREFERRED_PORT + "/mcp",
+      description: PLATFORM_DESCRIPTION,
+    });
+  }
 
   if (!wanted) {
     if (!managerBridge.registered) return;
     managerBridge.registered = false;
     managerBridge.url = "";
-    await unregisterManagedServer(service, PLATFORM_CONTEXT_SERVER, managerBridge.dispose);
+    if (service) await unregisterManagedServer(service, PLATFORM_CONTEXT_SERVER, managerBridge.dispose);
     managerBridge.dispose = null;
     return;
   }
+  if (!service) return;
   if (managerBridge.registered && managerBridge.url === wanted) {
     // Менеджер мог исчерпать свои попытки переподключения, пока индекс собирался.
     const current = managedServerStatus(service, PLATFORM_CONTEXT_SERVER);
@@ -1418,21 +1437,20 @@ async function publishPlatformContext(status) {
     name: PLATFORM_CONTEXT_SERVER,
     transport: "streamable-http",
     url: wanted,
-    description:
-      "Справка по API платформы 1С из установленной версии: типы, методы, свойства, " +
-      "конструкторы, значения перечислений и проверка BSL-кода против платформы.",
+    description: PLATFORM_DESCRIPTION,
   });
-  if (!registered.ok) {
+  if (!registered.ok && !registered.existing) {
     // Причина отказа видна в карточке: молчащий мост выглядит как «сервер пропал».
-    managerBridge.error = registered.existing
-      ? "сервер «" + PLATFORM_CONTEXT_SERVER + "» уже настроен в менеджере вручную"
-      : registered.error;
+    managerBridge.error = registered.error;
     return;
   }
+  // «уже настроен» — теперь наш собственный случай: строка записана в хранилище,
+  // менеджер соединится с ней по url.
   managerBridge.error = "";
   managerBridge.dispose = registered.dispose;
   managerBridge.registered = true;
   managerBridge.url = wanted;
+  if (registered.existing) await reconnectManagedServer(service, PLATFORM_CONTEXT_SERVER);
 }
 
 /** Снять сервер с учёта в менеджере (если он там был). */
@@ -1526,21 +1544,33 @@ function ensureBslChecksMcp() {
     });
     bslChecksBridge.server = server;
     bslChecksBridge.starting = null;
+    // Строка в mcp.json: панель «Пользовательские MCP-серверы» читает только
+    // хранилище, а регистрация в сервисе живёт в памяти менеджера.
+    upsertManagedStoreEntry({
+      name: MCP_SERVER_NAME,
+      url: server.url,
+      // Второе мнение Напарника отвечает десятки секунд: менеджерский
+      // потолок 15 с его обрезал бы, поэтому просим больше на весь сервер.
+      toolCallTimeoutMs: 240_000,
+      description:
+        "Проверки кода BSL: проверка фрагмента до записи, проверка файлов и принятие замечаний, " +
+        "второе мнение 1С:Напарника по модулю.",
+    });
     const service = managerService();
     if (service) {
       const registered = await registerManagedServer(service, {
         name: MCP_SERVER_NAME,
         transport: "streamable-http",
         url: server.url,
-        // Второе мнение Напарника отвечает десятки секунд: менеджерский
-        // потолок 15 с его обрезал бы, поэтому просим больше на весь сервер.
         toolCallTimeoutMs: 240_000,
         description:
           "Проверки кода BSL: проверка фрагмента до записи, проверка файлов и принятие замечаний, " +
           "второе мнение 1С:Напарника по модулю.",
       });
       bslChecksBridge.dispose = registered.dispose;
-      bslChecksBridge.registered = registered.ok;
+      // «уже настроен» — наша же строка в хранилище.
+      bslChecksBridge.registered = registered.ok || registered.existing;
+      if (registered.existing) await reconnectManagedServer(service, MCP_SERVER_NAME);
     }
     return server;
   })().catch((error) => {

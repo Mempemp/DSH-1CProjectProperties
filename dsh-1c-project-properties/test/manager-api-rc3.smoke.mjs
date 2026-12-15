@@ -147,6 +147,21 @@ check("сервер не подключён", idle.json.registered === false);
 check("регистрации не было", calls("register").filter((call) => call.name === "1c-naparnik").length === 0);
 check("менеджер не считает сервер своим", idle.json.managerAvailable === true);
 
+console.log("строка в хранилище менеджера");
+const storeFile = join(process.env.DSH_HOME, "@wingsky-1", "dsh-mcp-manager", "mcp.json");
+const storeServers = () => (existsSync(storeFile) ? JSON.parse(readFileSync(storeFile, "utf8")).servers || [] : []);
+for (let i = 0; i < 40 && !storeServers().some((item) => item && item.name === "1c-bsl-checks"); i += 1) {
+  await new Promise((done) => setTimeout(done, 50));
+}
+check(
+  "1c-bsl-checks записан в mcp.json",
+  storeServers().some((item) => item && item.name === "1c-bsl-checks"),
+  JSON.stringify(storeServers().map((item) => item.name)),
+);
+const checksEntry = storeServers().find((item) => item && item.name === "1c-bsl-checks") || {};
+check("строка с url и потолком вызова", String(checksEntry.url || "").startsWith("http://127.0.0.1:") && checksEntry.toolCallTimeoutMs === 240000, JSON.stringify(checksEntry));
+check("строка включена и с описанием", checksEntry.enabled === true && String(checksEntry.description || "").includes("Проверки кода BSL"), JSON.stringify(checksEntry));
+
 console.log("регистрация через register()");
 const saved = await callRoute(ROUTE, { token: "token-1234-abcd" }, "POST");
 check("сохранение прошло", saved.code === 200 && saved.json.registered === true, JSON.stringify(saved.json));

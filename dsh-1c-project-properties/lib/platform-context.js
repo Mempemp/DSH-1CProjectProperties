@@ -22,7 +22,7 @@ import { fileURLToPath } from "node:url";
 export const PLATFORM_CONTEXT_SERVER = "1c-platform-context";
 
 /** Порт по умолчанию — тот же, что в примере конфига bsl-context-rs. */
-const PREFERRED_PORT = 8007;
+export const PREFERRED_PORT = 8007;
 
 /** Ключи верхнего уровня, которые плагин пишет сам: их значения берутся из настроек. */
 const MANAGED_KEYS = [
