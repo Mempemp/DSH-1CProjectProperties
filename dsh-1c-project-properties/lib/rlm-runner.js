@@ -314,6 +314,24 @@ function launchArgs(cfg) {
 // Сервис менеджера MCP в контексте хаба (его ctx.provide("mcpManager")).
 const MANAGER_SERVICE = "mcpManager";
 
+// Службу отдаёт index.js из своего ctx.inject(["mcpManager"]): на голом
+// контексте плагина ctx.get() без inject недоступен. Как только служба
+// появляется, сервер, уже поднятый к этому моменту, регистрируется в ней.
+let sharedManager = null;
+let activeRuntime = null;
+
+export function setMcpManager(service) {
+  sharedManager = service ?? null;
+  if (sharedManager === null || activeRuntime === null) return;
+  const rt = activeRuntime;
+  if (rt.stopping || !(rt.child || rt.adopted) || rt.version === null) return;
+  if (rt.mcpNativeDispose !== null || rt.mcpNativeConfigured) return;
+  const { config } = effectiveConfig(rt);
+  if (!config.mcpAutoRegister) return;
+  const results = registerInNativeManager(rt, `http://${HOST}:${config.port}/mcp`);
+  if (results !== null) rt.mcpRegistration = results;
+}
+
 // Менеджер установлен хотя бы в одном профиле?
 function managerInstalled(pkg) {
   if (pkg === MCP_MANAGER_PACKAGE) return managerDirs().length > 0;
@@ -338,11 +356,13 @@ function storeEntry(target, url) {
 // registerServer/getStatus/reconnect. Сервер живёт, пока плагин держит
 // регистрацию, и не требует строки в mcp.json и перезапуска десктопа.
 function nativeManager(rt) {
-  let manager = null;
-  try {
-    manager = rt.ctx?.get?.(MANAGER_SERVICE) ?? null;
-  } catch {
-    return null;
+  let manager = sharedManager;
+  if (!manager) {
+    try {
+      manager = rt.ctx?.get?.(MANAGER_SERVICE) ?? null;
+    } catch {
+      return null;
+    }
   }
   if (!manager) return null;
   if (typeof manager.register !== "function" || typeof manager.list !== "function") return null;
@@ -1754,6 +1774,7 @@ async function autoIndexPass(rt, reason) {
 
 export function applyRlm(ctx, config = {}) {
   const rt = createRuntime(ctx, config);
+  activeRuntime = rt;
 
   const dispose = () => {
     if (rt.index.autoTimer) {

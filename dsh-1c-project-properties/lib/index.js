@@ -13,7 +13,7 @@ import { connect as netConnect } from "node:net";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { deployRules, removeRules, rulesSummary } from "./rules-deploy.js";
-import { applyRlm } from "./rlm-runner.js";
+import { applyRlm, setMcpManager } from "./rlm-runner.js";
 import { registerBslChecksRoutes } from "./bsl-checks/router.js";
 import { MCP_SERVER_NAME, startChecksMcpServer } from "./bsl-checks/mcp.js";
 import { engineStatus } from "./bsl-checks/engine.js";
@@ -1778,6 +1778,7 @@ export function apply(ctx) {
   // и это штатное состояние первой установки, а не ошибка.
   ctx.inject(["mcpManager"], (mctx) => {
     managerBridge.service = mctx.get("mcpManager") ?? null;
+    setMcpManager(managerBridge.service);
     ensurePlatformContext().catch(() => {});
     ensureBslChecksMcp().catch(() => {});
     // Напарник регистрируется при старте: токен и движок уже могут быть на месте.
