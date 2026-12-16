@@ -1552,7 +1552,6 @@ async function autoIndexPass(rt, reason) {
 
 export function applyRlm(ctx, config = {}) {
   const rt = createRuntime(ctx, config);
-  activeRuntime = rt;
 
   const dispose = () => {
     if (rt.index.autoTimer) {
