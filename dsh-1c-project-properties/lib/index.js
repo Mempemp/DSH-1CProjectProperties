@@ -1287,6 +1287,7 @@ const managerBridge = { service: null, registered: false, error: "" };
 
 /** Очередь запусков: смена пути не должна теряться в уже идущем запуске. */
 let platformContextQueue = Promise.resolve();
+let hostLogger = null;
 
 /** Реестр рабочих папок из apply: по нему строятся источники имён конфигурации. */
 let workspaceRegistry = null;
@@ -1309,6 +1310,7 @@ async function publishPlatformContext(status) {
   const result = await ensureServerRow(PLATFORM_CONTEXT_SERVER, { transport: "streamable-http", url });
   managerBridge.registered = result.ok;
   managerBridge.error = result.ok ? "" : (result.error || "строка профиля не записана");
+  if (!result.ok) hostLogger?.warn?.("1c-platform-context: строка профиля не записана: " + managerBridge.error);
 }
 
 /** Запуск (или перезапуск) сервера под действующий путь к платформе. */
@@ -1386,6 +1388,7 @@ async function publishBslChecksRow(server) {
   });
   bslChecksBridge.registered = row.ok;
   bslChecksBridge.error = row.ok ? "" : (row.error || "строка профиля не записана");
+  if (!row.ok) hostLogger?.warn?.("1c-bsl-checks: строка профиля не записана: " + bslChecksBridge.error);
   return row;
 }
 
@@ -1527,11 +1530,15 @@ async function publishNaparnik({ restart = false } = {}) {
     toolCallTimeoutMs: 180_000,
   });
   naparnikBridge.registered = row.ok;
-  if (!row.ok) naparnikBridge.error = row.error || "строка профиля не записана";
+  if (!row.ok) {
+    naparnikBridge.error = row.error || "строка профиля не записана";
+    hostLogger?.warn?.("1c-naparnik: строка профиля не записана: " + naparnikBridge.error);
+  }
   return naparnikStatus();
 }
 
 export function apply(ctx) {
+  hostLogger = ctx.logger ?? null;
   // Реестр рабочих папок нужен и маршрутам, и запуску сервера справки: по нему
   // строятся источники имён конфигурации (по одному на проект с выгрузкой).
   workspaceRegistry = ctx.workspaceRegistry ?? null;
@@ -1563,6 +1570,11 @@ export function apply(ctx) {
   });
   ctx.inject(["mcpManager"], (mctx) => {
     managerBridge.service = mctx.get("mcpManager") ?? null;
+    // Менеджер мог активироваться позже ConfigEditor: повторяем запись строк,
+    // когда его служба доступна (вставка строки требует живой mcpManager).
+    ensureBslChecksMcp().catch(() => {});
+    publishNaparnik().catch(() => {});
+    publishPlatformContext(platformContextStatus()).catch(() => {});
     mctx.on("dispose", () => {
       managerBridge.service = null;
     });
