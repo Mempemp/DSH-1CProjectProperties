@@ -59,6 +59,28 @@ const ctx = {
   logger: { info: (message) => console.log("  host: " + message) },
 };
 
+const editor = {
+  rows: [],
+  configuration() {
+    return this.rows.map((row) => ({ entry: row, inserted: true }));
+  },
+  entries() {
+    return this.rows;
+  },
+  async insert({ id, name, config }) {
+    this.rows.push({ options: { id, name, config }, disabled: false });
+  },
+  async editRow(entry, change) {
+    entry.options.config = change(entry.options.config);
+  },
+  async remove(entry) {
+    const index = this.rows.indexOf(entry);
+    if (index >= 0) this.rows.splice(index, 1);
+  },
+};
+const { setMcpRowEditor } = await import(new URL("../lib/mcp-rows.js", import.meta.url).href);
+setMcpRowEditor(editor);
+
 const plugin = await import(new URL("../lib/rlm-runner.js", import.meta.url).href);
 plugin.applyRlm(ctx, { port: PORT, command });
 
@@ -215,26 +237,15 @@ try {
   check("текст ошибки объясняет причину", /не удалось запустить|завершился сам/.test(String(failedState?.server?.lastError)), String(failedState?.server?.lastError).slice(0, 90));
   await new Promise((done) => server2.close(done));
 
-  // ── 9. автопрописка в менеджеры MCP ─────────────────────────────────────
-  // Менеджер 0.2.5+ читает список в своей папке; файл в корне $DSH_HOME остался
-  // от версий до 0.2.5 и в панели не виден — в него писать нельзя.
-  const managerStore = join(DSH_HOME, "@wingsky-1", "dsh-mcp-manager", "mcp.json");
-  const legacyStore = join(DSH_HOME, "dsh-mcp.json");
-  mkdirSync(dirname(managerStore), { recursive: true });
-  writeFileSync(managerStore, JSON.stringify({ version: 1, servers: [{ name: "чужой", transport: "streamable-http", url: "http://127.0.0.1:1/mcp", enabled: true }] }, null, 2));
-  writeFileSync(legacyStore, JSON.stringify({ version: 1, servers: [{ name: "остаток", transport: "stdio", command: "x" }] }, null, 2));
-
-  const startedForMcp = await api("/rlm/start", { method: "POST" });
-  const current = JSON.parse(readFileSync(managerStore, "utf-8"));
-  check("rlm добавлен в хранилище менеджера 0.2.5+ (name)", current.servers.some((s) => s.name === "rlm" && s.url === `http://127.0.0.1:${PORT}/mcp`));
-  check("посторонняя запись сохранена", current.servers.some((s) => s.name === "чужой"));
-  check("файл-предшественник не тронут", JSON.parse(readFileSync(legacyStore, "utf-8")).servers.every((s) => s.name !== "rlm"));
-  check("состояние показывает прописку", (startedForMcp.data?.mcp?.registration || []).some((item) => item.action === "added"));
+  // ── 9. строка сервера в профиле ──────────────────────────────────────────
+  const row = editor.rows.find((item) => item.options.config?.serverName === "rlm");
+  check("rlm добавлен строкой профиля", Boolean(row) && row.options.name === "@deepseek-ai/dsh-mcp-manager/server" && row.options.config.transport === "streamable-http" && row.options.config.url === `http://127.0.0.1:${PORT}/mcp`, JSON.stringify(row?.options?.config ?? null));
+  check("старый mcp.json не создаётся", !existsSync(join(DSH_HOME, "@wingsky-1", "dsh-mcp-manager", "mcp.json")) && !existsSync(join(DSH_HOME, "dsh-mcp.json")));
 
   const restartedForMcp = await api("/rlm/restart", { method: "POST" });
-  const current2 = JSON.parse(readFileSync(managerStore, "utf-8"));
-  const ours = (restartedForMcp.data?.mcp?.registration || []).filter((item) => item.manager === "@wingsky-1/dsh-mcp-manager");
-  check("повторный запуск не дублирует и не меняет запись", current2.servers.filter((s) => s.name === "rlm").length === 1 && ours.length === 1 && ours[0].action === "unchanged", JSON.stringify(restartedForMcp.data?.mcp?.registration ?? null).slice(0, 160));
+  const rows = editor.rows.filter((item) => item.options.config?.serverName === "rlm");
+  const ours = (restartedForMcp.data?.mcp?.registration || []).filter((item) => item.manager === "@deepseek-ai/dsh-mcp-manager");
+  check("повторный запуск не дублирует строку", rows.length === 1 && ours.length === 1 && ours[0].action === "unchanged", JSON.stringify(restartedForMcp.data?.mcp?.registration ?? null).slice(0, 160));
 } catch (error) {
   console.log("FAIL — исключение в сценарии: " + (error?.stack || error));
   exitCode = 1;

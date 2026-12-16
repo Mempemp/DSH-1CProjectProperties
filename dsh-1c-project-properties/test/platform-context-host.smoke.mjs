@@ -49,20 +49,29 @@ function findPlatform() {
 
 const routes = new Map();
 const disposers = [];
-const managerCalls = [];
 const fakeManager = {
-  async registerServer(server) {
-    managerCalls.push({ method: "registerServer", server });
-    return { name: server.name, existing: false };
+  list: () => [],
+};
+const editor = {
+  rows: [],
+  configuration() {
+    return this.rows.map((row) => ({ entry: row, inserted: row.inserted !== false }));
   },
-  async unregisterServer(name) {
-    managerCalls.push({ method: "unregisterServer", name });
+  entries() {
+    return this.rows;
   },
-  getStatus: (name) => ({ name, status: "connected", transport: "streamable-http", tools: [], enabled: true }),
-  async reconnect(name) {
-    managerCalls.push({ method: "reconnect", name });
+  async insert({ id, name, config }) {
+    this.rows.push({ options: { id, name, config }, disabled: false });
+  },
+  async editRow(entry, change) {
+    entry.options.config = change(entry.options.config);
+  },
+  async remove(entry) {
+    const index = this.rows.indexOf(entry);
+    if (index >= 0) this.rows.splice(index, 1);
   },
 };
+const rowOf = (name) => editor.rows.find((row) => row.options.config?.serverName === name);
 
 function fakeResponse() {
   const captured = { code: 0, body: "" };
@@ -115,7 +124,7 @@ const ctx = {
   on: (event, handler) => {
     if (event === "dispose") disposers.push(handler);
   },
-  get: (name) => (name === "mcpManager" ? fakeManager : undefined),
+  get: (name) => (name === "mcpManager" ? fakeManager : (name === "configEditor" ? editor : undefined)),
   inject: (deps, callback) => callback(ctx),
 };
 
@@ -130,7 +139,7 @@ const idle = await callRoute("/1cprops/platform-context");
 check("сервер не поднят", idle.json.running === false, String(idle.json.error || ""));
 check("статус помечает пустой путь", idle.json.pathMissing === true);
 check("менеджеру сервер не отдан", idle.json.managerRegistered === false);
-check("менеджер не получал регистраций", managerCalls.length === 0, JSON.stringify(managerCalls));
+check("строки сервера в профиле нет", editor.rows.length === 0, JSON.stringify(editor.rows));
 check("статус объясняет, чего не хватает", String(idle.json.platformError || "").includes("не задан"));
 
 const platform = findPlatform();
@@ -151,11 +160,10 @@ if (!platform) {
   check("индекс собран после смены пути", ready.status?.indexLoaded === true, ready.status?.error);
   check("сервер отдан MCP-менеджеру", ready.status?.managerRegistered === true);
   check("адрес — streamable-http на loopback", /^http:\/\/127\.0\.0\.1:\d+\/mcp$/.test(ready.status?.url || ""), ready.status?.url);
-  // В плагине теперь два MCP-сервера; ищем свой по имени, а не по порядку вызовов.
-  const registered = managerCalls.find(
-    (call) => call.method === "registerServer" && call.server?.name === "1c-platform-context",
-  );
-  check("менеджер получил имя и транспорт", registered?.server?.transport === "streamable-http", JSON.stringify(registered));
+  const platformRow = rowOf("1c-platform-context");
+  check("строка платформенного сервера в профиле", platformRow?.options?.name === "@deepseek-ai/dsh-mcp-manager/server", JSON.stringify(platformRow));
+  check("транспорт строки — streamable-http", platformRow?.options?.config?.transport === "streamable-http", JSON.stringify(platformRow?.options?.config));
+  check("адрес строки совпадает с сервером", platformRow?.options?.config?.url === ready.status?.url, JSON.stringify(platformRow?.options?.config));
   check("конфиг сервера лежит в $DSH_HOME", String(ready.status?.configFile || "").startsWith(process.env.DSH_HOME), ready.status?.configFile);
 
   const stateRoute = await callRoute("/1cprops/state");
@@ -165,7 +173,6 @@ if (!platform) {
   check("состояние называет отказ движка полем engineError", "engineError" in stateRoute.json, JSON.stringify(Object.keys(stateRoute.json || {})));
 
   console.log("путь очищен");
-  const unregistersBefore = managerCalls.filter((call) => call.method === "unregisterServer").length;
   const cleared = await callRoute("/1cprops/common", { platformPath: "" });
   check("путь очищен", cleared.code === 200 && cleared.json.common.platformPath === "");
   const idled = await waitFor(async () => {
@@ -174,10 +181,7 @@ if (!platform) {
   }, 30_000);
   check("сервер погашен после очистки пути", idled.status?.running === false, JSON.stringify(idled.status));
   check("пустой путь снова помечен", idled.status?.pathMissing === true);
-  check(
-    "менеджер получил снятие с учёта",
-    managerCalls.filter((call) => call.method === "unregisterServer").length > unregistersBefore,
-  );
+  check("строка сервера удалена из профиля", rowOf("1c-platform-context") === undefined, JSON.stringify(editor.rows));
 
   console.log("путь задан заново");
   const armed = await callRoute("/1cprops/common", { platformPath: join(platform, "1cv8.exe") });
@@ -189,15 +193,11 @@ if (!platform) {
   check("сервер поднялся сам после возврата пути", relived.status?.running === true, relived.status?.error);
 
   console.log("остановка");
-  const beforeDispose = managerCalls.filter((call) => call.method === "unregisterServer").length;
   for (const dispose of disposers) dispose();
   await new Promise((done) => setTimeout(done, 800));
   const stopped = await callRoute("/1cprops/platform-context");
   check("после dispose сервер не живёт", stopped.json.running === false);
-  check(
-    "менеджер получил снятие с учёта на выходе",
-    managerCalls.filter((call) => call.method === "unregisterServer").length > beforeDispose,
-  );
+  check("строка профиля переживает выход приложения", rowOf("1c-platform-context") !== undefined, JSON.stringify(editor.rows));
 }
 
 rmSync(work, { recursive: true, force: true });

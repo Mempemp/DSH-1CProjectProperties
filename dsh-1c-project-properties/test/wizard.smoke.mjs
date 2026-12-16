@@ -92,17 +92,16 @@ async function callRoute(path, url, body) {
   };
 }
 
-const mcpStore = join(process.env.DSH_HOME, "@wingsky-1", "dsh-mcp-manager", "mcp.json");
-write(
-  mcpStore,
-  JSON.stringify({
-    version: 1,
-    servers: [
-      { name: "v8std", transport: "streamable-http", url: "https://ai.v8std.ru/mcp", enabled: true },
-      { name: "rlm", transport: "streamable-http", url: "http://127.0.0.1:9330/mcp", enabled: false },
-    ],
-  }),
-);
+let managerAvailable = true;
+const fakeManager = {
+  list: () => {
+    if (!managerAvailable) throw new Error("менеджер недоступен");
+    return [
+      { name: "v8std", configured: true, status: { state: "connected" } },
+      { name: "rlm", configured: true, status: { state: "disabled" } },
+    ];
+  },
+};
 
 const { apply, buildDesignerArgs, buildComConnectionString, pickPowerShell } = await import(pathToFileURL(resolve(here, "..", "lib", "index.js")).href);
 
@@ -112,8 +111,11 @@ const hostCtx = {
   on: (event, handler) => {
     if (event === "dispose") disposers.push(handler);
   },
-  get: () => undefined,
-  inject: (_deps, callback) => callback(hostCtx),
+  get: (name) => (name === "mcpManager" && managerAvailable ? fakeManager : undefined),
+  inject: (deps, callback) => {
+    if (deps.includes("configEditor")) return;
+    callback(hostCtx);
+  },
 };
 
 apply(hostCtx);
@@ -155,10 +157,10 @@ check("список доступен", mcp.code === 200 && mcp.json.available ==
 check("оба сервера в списке", (mcp.json.servers || []).length === 2, JSON.stringify(mcp.json.servers));
 check("включённый сервер назван включённым", mcp.json.servers?.find((s) => s.name === "v8std")?.enabled === true);
 check("выключенный сервер назван выключенным", mcp.json.servers?.find((s) => s.name === "rlm")?.enabled === false);
-renameSync(mcpStore, mcpStore + ".hidden");
-const noStore = await callRoute("/1cprops/mcp-servers");
-check("без файла менеджера — пустой ответ, а не ошибка", noStore.code === 200 && noStore.json.available === false && (noStore.json.servers || []).length === 0);
-renameSync(mcpStore + ".hidden", mcpStore);
+managerAvailable = false;
+const noManager = await callRoute("/1cprops/mcp-servers");
+check("без менеджера и редактора — пустой ответ, а не ошибка", noManager.code === 200 && noManager.json.available === false && (noManager.json.servers || []).length === 0);
+managerAvailable = true;
 
 console.log("хост: быстрая проверка пути");
 // каталог с файлом базы

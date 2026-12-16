@@ -13,12 +13,11 @@ import { connect as netConnect } from "node:net";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { deployRules, removeRules, rulesSummary } from "./rules-deploy.js";
-import { applyRlm, setMcpManager } from "./rlm-runner.js";
+import { applyRlm } from "./rlm-runner.js";
 import { registerBslChecksRoutes } from "./bsl-checks/router.js";
 import { MCP_SERVER_NAME, startChecksMcpServer } from "./bsl-checks/mcp.js";
-import { upsertManagedStoreEntry } from "./mcp-store.js";
+import { ensureServerRow, listServerRows, mcpRowEditorAvailable, mcpRowError, removeServerRow, setMcpRowEditor } from "./mcp-rows.js";
 import { engineStatus } from "./bsl-checks/engine.js";
-import { callNaparnik, naparnikRuntime, startNaparnik, stopNaparnik } from "./naparnik.js";
 import { fetchBudget } from "./naparnik-public.js";
 import {
   PLATFORM_CONTEXT_SERVER,
@@ -1248,17 +1247,12 @@ function runComCheck(platformExe, connectionString) {
 
 // ── визард: серверы MCP приложения ─────────────────────────────────────────
 //
-// MCP-менеджер держит список серверов в своём каталоге внутри $DSH_HOME. Читаем
-// его как есть и только читаем: включать и выключать серверы — дело панели
-// менеджера, визарду нужно показать, что уже подключено к агенту.
-
-const MCP_MANAGER_STORE = join(DSH_HOME, "@wingsky-1", "dsh-mcp-manager", "mcp.json");
+// Список берём у нативного менеджера (list) или из строк профиля; старый
+// mcp.json не читаем. Включать и выключать серверы — дело вкладки «Коннекторы».
 
 function listMcpServers() {
-  // 0.3: серверы (и строки профиля, и регистрации плагинов) читает штатный
-  // менеджер; файл нашего прежнего менеджера смотрим только без него.
   const service = managerBridge.service;
-  if (service && typeof service.list === "function" && typeof service.getStatus !== "function" && typeof service.registerServer !== "function") {
+  if (service && typeof service.list === "function") {
     try {
       const servers = service.list()
         .filter((view) => view && typeof view.name === "string" && view.name.trim())
@@ -1269,38 +1263,27 @@ function listMcpServers() {
         }));
       return { ok: true, available: true, file: "@deepseek-ai/dsh-mcp-manager", servers };
     } catch {
-      // недоступный менеджер — отвечаем по старому хранилищу
+      // список менеджера недоступен — читаем строки профиля
     }
   }
-  const raw = readJson(MCP_MANAGER_STORE);
-  if (!raw || !Array.isArray(raw.servers)) {
-    return { ok: true, available: false, file: MCP_MANAGER_STORE, servers: [] };
-  }
-  const servers = raw.servers
-    .filter((server) => server && typeof server.name === "string" && server.name.trim())
-    .map((server) => ({
-      name: server.name.trim(),
-      enabled: server.enabled !== false,
-    }));
-  return { ok: true, available: true, file: MCP_MANAGER_STORE, servers };
+  const rows = listServerRows().map((row) => ({ name: row.name, enabled: row.enabled !== false }));
+  return { ok: true, available: mcpRowEditorAvailable(), file: "cordis.patch.yml", servers: rows };
 }
 
 // ── платформенный контекст (MCP) ────────────────────────────────────────────
 //
 // Справку по API платформы агенту отдаёт внешний сервер из vendor/bsl-context-rs
-// (MIT): плагин владеет его жизненным циклом, а маршрут к нему отдаёт
-// MCP-менеджеру через ctx.mcpManager (register/registerServer — см. регистрацию
-// ниже) — поэтому сервер виден в
-// панели менеджера и его инструменты приходят агенту как mcp__1c-platform-context__*.
+// (MIT): плагин владеет его жизненным циклом и держит строку сервера в профиле
+// через ConfigEditor — поэтому сервер виден на вкладке «Коннекторы», а его
+// инструменты приходят агенту как mcp__1c-platform-context__*.
 //
-// Путь к платформе — общее значение из настроек, то же, что у выгрузки
-// конфигурации. Пока оно пустое, сервер поднят, но менеджеру не отдан: справка
-// без индекса отвечает отказом, и держать её в списке инструментов незачем.
+// Путь к платформе — общее значение из настроек. Пока он пустой, строки сервера
+// нет: справка без индекса отвечает отказом, и держать её в списке незачем.
 
 const PLATFORM_CONTEXT_DATA_DIR = join(DSH_HOME, "1c-platform-context");
 
-/** Мост к MCP-менеджеру: он приходит и уходит отдельно от плагина. */
-const managerBridge = { service: null, url: "", registered: false, dispose: null, error: "" };
+/** Сервис нативного менеджера (только чтение списка) и состояние строки платформы. */
+const managerBridge = { service: null, registered: false, error: "" };
 
 /** Очередь запусков: смена пути не должна теряться в уже идущем запуске. */
 let platformContextQueue = Promise.resolve();
@@ -1312,155 +1295,20 @@ function managerService() {
   return managerBridge.service;
 }
 
-// ── совместимость с двумя линиями API MCP-менеджера ─────────────────────────
-// До 0.2.2-rc.3 менеджер принимал запись сервера целиком (`registerServer`) и
-// умел `unregisterServer`, `getStatus`, `reconnect`. С rc.3 — `register(name, entry)`,
-// снятие возвращаемым disposer'ом, состояние в `list()`, перезапуск `restart()`.
-//
-// ⚠️ С rc.3 службу `mcpManager` объявляет ЯДРО, а не менеджер: наша редакция менеджера
-// (0.2.14) отдаёт имя хосту и лишь дополняет его службу прежними методами. Запись через
-// ядровой `register()` попадает в реестр ядра, а панель менеджера строит список только из
-// своего хранилища и своего runtimeRegistry — сервер работает, но в панели его нет
-// (проверено: `1c-platform-context` поднят, `managerRegistered: true`, в списке отсутствует).
-// Поэтому при наличии `registerServer` идём через него: он пишет в реестр менеджера и
-// тянет за собой его middleware. Ядровой `register()` — только когда прежней линии нет.
-
-/**
- * Регистрация сервера в менеджере под ту линию API, что стоит в сборке.
- * @param {object} service - сервис mcpManager.
- * @param {object} entry - запись сервера, `name` обязателен.
- * @returns {Promise<{ok: boolean, dispose: (() => void)|null, existing: boolean, error: string}>}
- */
-async function registerManagedServer(service, entry) {
-  const name = entry.name;
-  if (typeof service.registerServer === "function") {
-    try {
-      const result = await service.registerServer(entry);
-      return { ok: true, dispose: null, existing: Boolean(result && result.existing), error: "" };
-    } catch (error) {
-      const message = String((error && error.message) || error);
-      return { ok: false, dispose: null, existing: /already configured or registered/i.test(message), error: message };
-    }
-  }
-  if (typeof service.register === "function") {
-    const { name: _ignored, ...rest } = entry;
-    try {
-      const dispose = service.register(name, rest);
-      return { ok: true, dispose: typeof dispose === "function" ? dispose : null, existing: false, error: "" };
-    } catch (error) {
-      const message = String((error && error.message) || error);
-      // Занятое имя менеджер называет отдельной ошибкой: чужую запись не трогаем.
-      return { ok: false, dispose: null, existing: /already configured or registered/i.test(message), error: message };
-    }
-  }
-  return { ok: false, dispose: null, existing: false, error: "менеджер MCP не принимает серверы: нет ни register, ни registerServer" };
-}
-
-/** Снять регистрацию способом, который поддерживает менеджер сборки. */
-async function unregisterManagedServer(service, name, dispose) {
-  if (typeof dispose === "function") {
-    try {
-      dispose();
-    } catch {
-      // Менеджер уже остановлен — снимать нечего.
-    }
-    return;
-  }
-  if (service && typeof service.unregisterServer === "function") {
-    await service.unregisterServer(name).catch(() => {});
-  }
-}
-
-/** Состояние сервера в менеджере: list() в rc.3, getStatus() в прежних сборках. */
-function managedServerStatus(service, name) {
-  if (!service) return null;
-  if (typeof service.list === "function") {
-    const found = service.list().find((item) => item && item.name === name);
-    return found ? { status: String(found.status || "") } : null;
-  }
-  if (typeof service.getStatus === "function") return service.getStatus(name);
-  return null;
-}
-
-/** Перезапуск сервера в менеджере: restart() в rc.3, reconnect() в прежних сборках. */
-async function reconnectManagedServer(service, name) {
-  if (!service) return;
-  if (typeof service.restart === "function") return service.restart(name);
-  if (typeof service.reconnect === "function") return service.reconnect(name);
-}
-
-/** Готовый сервер — в менеджер; неготовый — снять оттуда. */
+/** Готовый сервер — строкой в профиль; без пути к платформе строки нет. */
 async function publishPlatformContext(status) {
-  const service = managerService();
-  const wanted = status.running && status.indexLoaded && status.url ? status.url : "";
-  const PLATFORM_DESCRIPTION =
-    "Справка по API платформы 1С из установленной версии: типы, методы, свойства, " +
-    "конструкторы, значения перечислений и проверка BSL-кода против платформы.";
-
-  // Строка в mcp.json — объявление сервера, а не признак его готовности:
-  // панель «Пользовательские MCP-серверы» читает только хранилище, а регистрация
-  // в сервисе живёт в памяти менеджера. Не снимаем строку, когда сервер не
-  // отвечает: пропавшая строка скрыла бы проблему. Пустой путь к платформе —
-  // настройка не задана, а не сбой, поэтому строки тогда нет.
   const configured = String(readCommon().platformPath || "").trim() !== "";
-  if (configured) {
-    upsertManagedStoreEntry({
-      name: PLATFORM_CONTEXT_SERVER,
-      url: status.url || "http://127.0.0.1:" + PREFERRED_PORT + "/mcp",
-      description: PLATFORM_DESCRIPTION,
-    });
-  }
-
-  if (!wanted) {
-    if (!managerBridge.registered) return;
+  if (!configured) {
+    await removeServerRow(PLATFORM_CONTEXT_SERVER);
     managerBridge.registered = false;
-    managerBridge.url = "";
-    if (service) await unregisterManagedServer(service, PLATFORM_CONTEXT_SERVER, managerBridge.dispose);
-    managerBridge.dispose = null;
+    managerBridge.error = mcpRowError(PLATFORM_CONTEXT_SERVER);
     return;
   }
-  if (!service) return;
-  if (managerBridge.registered && managerBridge.url === wanted) {
-    // Менеджер мог исчерпать свои попытки переподключения, пока индекс собирался.
-    const current = managedServerStatus(service, PLATFORM_CONTEXT_SERVER);
-    if (current && current.status !== "connected") {
-      await reconnectManagedServer(service, PLATFORM_CONTEXT_SERVER);
-    }
-    return;
-  }
-  if (managerBridge.registered) {
-    managerBridge.registered = false;
-    await unregisterManagedServer(service, PLATFORM_CONTEXT_SERVER, managerBridge.dispose);
-    managerBridge.dispose = null;
-  }
-  const registered = await registerManagedServer(service, {
-    name: PLATFORM_CONTEXT_SERVER,
-    transport: "streamable-http",
-    url: wanted,
-    description: PLATFORM_DESCRIPTION,
-  });
-  if (!registered.ok && !registered.existing) {
-    // Причина отказа видна в карточке: молчащий мост выглядит как «сервер пропал».
-    managerBridge.error = registered.error;
-    return;
-  }
-  // «уже настроен» — теперь наш собственный случай: строка записана в хранилище,
-  // менеджер соединится с ней по url.
-  managerBridge.error = "";
-  managerBridge.dispose = registered.dispose;
-  managerBridge.registered = true;
-  managerBridge.url = wanted;
-  if (registered.existing) await reconnectManagedServer(service, PLATFORM_CONTEXT_SERVER);
-}
-
-/** Снять сервер с учёта в менеджере (если он там был). */
-async function withdrawPlatformContext() {
-  const service = managerService();
-  if (!service || !managerBridge.registered) return;
-  managerBridge.registered = false;
-  managerBridge.url = "";
-  await unregisterManagedServer(service, PLATFORM_CONTEXT_SERVER, managerBridge.dispose);
-  managerBridge.dispose = null;
+  const wanted = status.running && status.indexLoaded && status.url ? status.url : "";
+  const url = wanted || "http://127.0.0.1:" + PREFERRED_PORT + "/mcp";
+  const result = await ensureServerRow(PLATFORM_CONTEXT_SERVER, { transport: "streamable-http", url });
+  managerBridge.registered = result.ok;
+  managerBridge.error = result.ok ? "" : (result.error || "строка профиля не записана");
 }
 
 /** Запуск (или перезапуск) сервера под действующий путь к платформе. */
@@ -1514,9 +1362,9 @@ function describePlatformContext() {
     exe: platformContextExe(),
     pathMissing: String(common.platformPath || "").trim() === "",
     platformError: platform.exe ? "" : platform.error,
-    managerAvailable: Boolean(managerService()),
+    managerAvailable: mcpRowEditorAvailable() || Boolean(managerService()),
     managerRegistered: managerBridge.registered,
-    managerError: managerBridge.error || "",
+    managerError: managerBridge.error || mcpRowError(PLATFORM_CONTEXT_SERVER),
   };
 }
 
@@ -1526,10 +1374,26 @@ let engineError = null;
 // Инструменты проверки для агента: свой MCP-сервер на localhost. Его
 // поверхность — три действия, а не весь профиль движка. Сервер поднимается
 // вместе с плагином; при выключенных проверках инструменты отвечают отказом.
-const bslChecksBridge = { server: null, registered: false, starting: null, dispose: null };
+const bslChecksBridge = { server: null, registered: false, starting: null, error: "" };
+
+async function publishBslChecksRow(server) {
+  const row = await ensureServerRow(MCP_SERVER_NAME, {
+    transport: "streamable-http",
+    url: server.url,
+    // Второе мнение Напарника отвечает десятки секунд: менеджерский
+    // потолок 15 с его обрезал бы, поэтому просим больше на весь сервер.
+    toolCallTimeoutMs: 240_000,
+  });
+  bslChecksBridge.registered = row.ok;
+  bslChecksBridge.error = row.ok ? "" : (row.error || "строка профиля не записана");
+  return row;
+}
 
 function ensureBslChecksMcp() {
-  if (bslChecksBridge.server) return Promise.resolve(bslChecksBridge.server);
+  if (bslChecksBridge.server) {
+    const server = bslChecksBridge.server;
+    return publishBslChecksRow(server).then(() => server);
+  }
   if (bslChecksBridge.starting) return bslChecksBridge.starting;
   bslChecksBridge.starting = (async () => {
     const server = await startChecksMcpServer({
@@ -1544,34 +1408,7 @@ function ensureBslChecksMcp() {
     });
     bslChecksBridge.server = server;
     bslChecksBridge.starting = null;
-    // Строка в mcp.json: панель «Пользовательские MCP-серверы» читает только
-    // хранилище, а регистрация в сервисе живёт в памяти менеджера.
-    upsertManagedStoreEntry({
-      name: MCP_SERVER_NAME,
-      url: server.url,
-      // Второе мнение Напарника отвечает десятки секунд: менеджерский
-      // потолок 15 с его обрезал бы, поэтому просим больше на весь сервер.
-      toolCallTimeoutMs: 240_000,
-      description:
-        "Проверки кода BSL: проверка фрагмента до записи, проверка файлов и принятие замечаний, " +
-        "второе мнение 1С:Напарника по модулю.",
-    });
-    const service = managerService();
-    if (service) {
-      const registered = await registerManagedServer(service, {
-        name: MCP_SERVER_NAME,
-        transport: "streamable-http",
-        url: server.url,
-        toolCallTimeoutMs: 240_000,
-        description:
-          "Проверки кода BSL: проверка фрагмента до записи, проверка файлов и принятие замечаний, " +
-          "второе мнение 1С:Напарника по модулю.",
-      });
-      bslChecksBridge.dispose = registered.dispose;
-      // «уже настроен» — наша же строка в хранилище.
-      bslChecksBridge.registered = registered.ok || registered.existing;
-      if (registered.existing) await reconnectManagedServer(service, MCP_SERVER_NAME);
-    }
+    await publishBslChecksRow(server);
     return server;
   })().catch((error) => {
     bslChecksBridge.starting = null;
@@ -1581,12 +1418,7 @@ function ensureBslChecksMcp() {
 }
 
 async function stopBslChecksMcp() {
-  const service = managerService();
-  if (service && bslChecksBridge.registered) {
-    bslChecksBridge.registered = false;
-    await unregisterManagedServer(service, MCP_SERVER_NAME, bslChecksBridge.dispose);
-  }
-  bslChecksBridge.dispose = null;
+  bslChecksBridge.registered = false;
   const server = bslChecksBridge.server;
   bslChecksBridge.server = null;
   if (server) await server.close().catch(() => {});
@@ -1594,14 +1426,9 @@ async function stopBslChecksMcp() {
 
 // ── 1С:Напарник (MCP) ───────────────────────────────────────────────────────
 //
-// Ответы по стандартам ИТС отдаёт сам движок проверок: у bsl-analyzer есть
-// профиль reference с инструментом its_help. Проксировать его незачем — плагин
-// регистрирует движок в MCP-менеджере как обычный stdio-сервер на всё
-// приложение (не на проект), с токеном из общих настроек.
-//
-// Регистрация живёт, пока живёт приложение: при старте плагин ставит её заново.
-// Нет токена или движка — сервер снимается с учёта, и агент видит его
-// отсутствие, а не отказ на вызове.
+// Ответы по стандартам ИТС отдаёт движок проверок bsl-analyzer (профиль
+// reference). Строка нативного stdio-сервера в профиле создаётся, когда заданы
+// токен и движок; без них строки нет. Вызов идёт через нативный менеджер.
 
 const NAPARNIK_SERVER = "1c-naparnik";
 
@@ -1609,57 +1436,7 @@ const NAPARNIK_SERVER = "1c-naparnik";
 // окружения: переменные оболочки нужны бинарнику, токен — ему же.
 const NAPARNIK_PASSTHROUGH_ENV = ["SYSTEMROOT", "PATH", "TEMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA"];
 
-const naparnikBridge = { registered: false, token: "", binary: "", error: "", dispose: null };
-
-// Единственный инструмент, который видит агент. Движок отдаёт ещё search и
-// syntax_help — они дублируют 1c-platform-context и v8std, поэтому наружу не идут.
-const NAPARNIK_TOOL = {
-  name: "its_help",
-  description:
-    "Ответ по стандартам разработки 1С (ИТС), БСП и методическим материалам: «как принято», " +
-    "почему правило такое, какой из похожих методов выбрать. Вопрос — один и узкий, контекст " +
-    "(платформа, конфигурация, БСП, сервер или клиент) вписывается в текст: проект инструмент " +
-    "не видит. Сигнатуры и типы — платформенная справка, поиск по коду — rlm.",
-  parameters: {
-    type: "object",
-    additionalProperties: false,
-    properties: {
-      question: {
-        type: "string",
-        description: "Вопрос словами: что нужно решить и в каком контексте.",
-      },
-      max_output_tokens: {
-        type: ["integer", "null"],
-        minimum: 0,
-        description: "Бюджет ответа в токенах; по умолчанию 6000, длинный ответ усекается с пометкой.",
-      },
-    },
-    required: ["question"],
-  },
-  execute: async (args) => {
-    const question = String(args?.question ?? "").trim();
-    if (!question) throw new Error("its_help: question обязателен");
-    const budget = Number.isFinite(args?.max_output_tokens)
-      ? Math.max(0, Math.floor(args.max_output_tokens))
-      : 6000;
-    try {
-      const text = await callNaparnik("its_help", { question, max_output_tokens: budget });
-      return { text };
-    } catch (error) {
-      // Ошибка движка про .mcp.json человеку и агенту ничего не говорит:
-      // в плагине токен лежит в настройках, туда и отправляем.
-      if (/NAPARNIK_TOKEN/i.test(String(error?.message || error))) {
-        throw new Error(
-          "its_help: сервис не принял токен. Проверьте его в настройках плагина: «1С: Анализ кода» → «1С:Напарник».",
-        );
-      }
-      throw error;
-    }
-  },
-  output: {
-    render: (_args, value) => [{ type: "text", text: String(value?.text ?? "") }],
-  },
-};
+const naparnikBridge = { registered: false, token: "", binary: "", error: "" };
 
 function naparnikStatus() {
   const token = readCommon().naparnikToken;
@@ -1667,6 +1444,7 @@ function naparnikStatus() {
   let error = naparnikBridge.error;
   if (!token) error = "токен не задан";
   else if (!engine.binary) error = "движок bsl-analyzer не скачан";
+  else if (!mcpRowEditorAvailable()) error = "редактор конфигурации профиля недоступен";
   return {
     ok: true,
     server: NAPARNIK_SERVER,
@@ -1678,112 +1456,78 @@ function naparnikStatus() {
       version: engine.version,
       binary: engine.binary,
     },
-    managerAvailable: Boolean(managerService()),
+    managerAvailable: mcpRowEditorAvailable(),
     registered: naparnikBridge.registered,
-    runtime: naparnikRuntime(),
+    runtime: null,
     error,
   };
 }
 
 async function withdrawNaparnik() {
-  const service = managerService();
   const wasRegistered = naparnikBridge.registered;
-  const dispose = naparnikBridge.dispose;
   naparnikBridge.registered = false;
-  naparnikBridge.dispose = null;
-  if (service && wasRegistered) {
-    await unregisterManagedServer(service, NAPARNIK_SERVER, dispose);
-  }
-  // Процесс держим только под живую регистрацию: без неё вызовов не будет.
-  stopNaparnik();
+  if (wasRegistered) await removeServerRow(NAPARNIK_SERVER);
 }
 
 /**
- * Привести регистрацию сервера в соответствие с настройками.
- * Повторный вызов без изменений — no-op; сменился токен или движок — переподключение.
+ * Привести строку сервера в соответствие с настройками.
+ * Повторный вызов без изменений — no-op; сменился токен или движок — строка обновляется.
  */
 async function publishNaparnik({ restart = false } = {}) {
-  const service = managerService();
   const token = readCommon().naparnikToken;
   const binary = engineStatus().binary;
   naparnikBridge.error = "";
 
-  if (!service || !token || !binary) {
+  if (!token || !binary) {
     await withdrawNaparnik();
     naparnikBridge.token = "";
     naparnikBridge.binary = "";
     if (!token) naparnikBridge.error = "токен не задан";
-    else if (!binary) naparnikBridge.error = "движок bsl-analyzer не скачан";
-    else naparnikBridge.error = "менеджер MCP недоступен";
+    else naparnikBridge.error = "движок bsl-analyzer не скачан";
     return naparnikStatus();
   }
-
-  if (
-    !restart &&
-    naparnikBridge.registered &&
-    naparnikBridge.token === token &&
-    naparnikBridge.binary === binary
-  ) {
-    return naparnikStatus();
-  }
-
-  if (naparnikBridge.registered) {
+  if (!mcpRowEditorAvailable()) {
     await withdrawNaparnik();
+    naparnikBridge.error = "редактор конфигурации профиля недоступен";
+    return naparnikStatus();
+  }
+  if (!restart && naparnikBridge.registered && naparnikBridge.token === token && naparnikBridge.binary === binary) {
+    return naparnikStatus();
   }
 
-  const env = { NAPARNIK_TOKEN: token };
-  for (const key of NAPARNIK_PASSTHROUGH_ENV) {
-    const value = process.env[key];
-    if (value) env[key] = value;
-  }
-
-  // Обёртка со своим списком инструментов: менеджер не поднимает транспорт сам,
-  // вызов идёт через наш клиент (lib/naparnik.js), поэтому процесс запускаем здесь.
   const command = String(process.env.DSH_NAPARMIK_COMMAND || "").trim() || binary;
   let args = ["mcp", "serve", "--profile", "reference"];
   if (process.env.DSH_NAPARMIK_ARGS) {
     try {
       const parsed = JSON.parse(process.env.DSH_NAPARMIK_ARGS);
       if (Array.isArray(parsed)) args = parsed.map(String);
+      else {
+        naparnikBridge.error = "DSH_NAPARMIK_ARGS не разобран как JSON-массив";
+        return naparnikStatus();
+      }
     } catch {
       naparnikBridge.error = "DSH_NAPARMIK_ARGS не разобран как JSON-массив";
       return naparnikStatus();
     }
   }
-  const started = await startNaparnik({ command, args, env });
-  if (!started.ok) {
-    naparnikBridge.error = "процесс не запустился: " + (started.error || "причина неизвестна");
-    return naparnikStatus();
+  const env = { NAPARNIK_TOKEN: token };
+  for (const key of NAPARNIK_PASSTHROUGH_ENV) {
+    const value = process.env[key];
+    if (value) env[key] = value;
   }
 
-  const registered = await registerManagedServer(service, {
-    name: NAPARNIK_SERVER,
+  naparnikBridge.token = token;
+  naparnikBridge.binary = binary;
+  const row = await ensureServerRow(NAPARNIK_SERVER, {
     transport: "stdio",
     command,
     args,
     env,
     // its_help отвечает до двух минут; менеджер по умолчанию режет вызов на 15 с.
     toolCallTimeoutMs: 180_000,
-    toolDefinitions: [NAPARNIK_TOOL],
-    description:
-      "1С:Напарник: ответы по стандартам разработки ИТС, БСП и методическим материалам. " +
-      "Один инструмент its_help; справку по API платформы и поиск по документации дают " +
-      "1c-platform-context и v8std.",
   });
-  if (!registered.ok) {
-    naparnikBridge.registered = false;
-    naparnikBridge.error = registered.existing
-      ? "в MCP-менеджере уже есть сервер «" + NAPARNIK_SERVER + "», добавленный вручную: регистрация плагина пропущена"
-      : registered.error;
-    // Процесс без регистрации не нужен: вызовов к нему не будет.
-    stopNaparnik();
-    return naparnikStatus();
-  }
-  naparnikBridge.dispose = registered.dispose;
-  naparnikBridge.registered = true;
-  naparnikBridge.token = token;
-  naparnikBridge.binary = binary;
-  naparnikBridge.error = "";
+  naparnikBridge.registered = row.ok;
+  if (!row.ok) naparnikBridge.error = row.error || "строка профиля не записана";
   return naparnikStatus();
 }
 
@@ -1806,19 +1550,20 @@ export function apply(ctx) {
 
   // Сервер справки поднимается сразу: путь к платформе может быть ещё не задан,
   // и это штатное состояние первой установки, а не ошибка.
-  ctx.inject(["mcpManager"], (mctx) => {
-    managerBridge.service = mctx.get("mcpManager") ?? null;
-    setMcpManager(managerBridge.service);
+  ctx.inject(["configEditor"], (cctx) => {
+    setMcpRowEditor(cctx.get("configEditor") ?? null);
     ensurePlatformContext().catch(() => {});
     ensureBslChecksMcp().catch(() => {});
     // Напарник регистрируется при старте: токен и движок уже могут быть на месте.
     publishNaparnik().catch(() => {});
-    mctx.on("dispose", () => {
-      // Снимаем сервер с учёта, пока держим сервис: у приложения на выходе
-      // порядок dispose у нашего и менеджерского плагина не гарантирован.
-      Promise.resolve(withdrawPlatformContext()).catch(() => {});
+    cctx.on("dispose", () => {
       Promise.resolve(stopBslChecksMcp()).catch(() => {});
-      Promise.resolve(withdrawNaparnik()).catch(() => {});
+      setMcpRowEditor(null);
+    });
+  });
+  ctx.inject(["mcpManager"], (mctx) => {
+    managerBridge.service = mctx.get("mcpManager") ?? null;
+    mctx.on("dispose", () => {
       managerBridge.service = null;
     });
   });
@@ -2282,7 +2027,6 @@ export function apply(ctx) {
       dumpJob.finishedAt = Date.now();
     }
     stopPlatformContext();
-    Promise.resolve(withdrawPlatformContext()).catch(() => {});
   });
   // Движок rlm-tools-bsl (раньше — отдельный плагин dsh-rlm-tools-bsl): MCP-сервер анализа кода
   // 1С, индексы проектов, раздел настроек. Роуты остались под /rlm.

@@ -6,11 +6,12 @@
 // установленный движок и его Python-окружение не терялись при переезде),
 // stdout сервера — $DSH_HOME/rlm-tools-bsl/logs/server.out.log.
 // Все роуты остались под префиксом /rlm — на них завязана карточка «Индекс rlm».
-import { closeSync, existsSync, mkdirSync, openSync, readSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { patchIndexWalk } from "./rlm-fastwalk.js";
+import { ensureServerRow } from "./mcp-rows.js";
 
 const ROUTE = "/rlm";
 const SERVER_NAME = "rlm-tools-bsl";
@@ -59,75 +60,6 @@ const LOG_FILE = join(DIR, "logs", "server.out.log");
 const TOOL_DIR = join(DIR, "tool");
 const TOOL_BIN_DIR = join(DIR, "bin");
 const PYTHON_DIR = join(DIR, "python");
-
-// Известные менеджеры MCP и их хранилища: файл и поле с именем сервера.
-const PROFILES_DIR = join(DSH_HOME, "profiles");
-const MCP_MANAGER_PACKAGE = "@wingsky-1/dsh-mcp-manager";
-// С 0.2.5 менеджер держит список серверов в своей папке. Файл в корне $DSH_HOME
-// остался от версий до 0.2.5: сам менеджер переносит его в новое место и убирает.
-const MCP_MANAGER_HOME = join(DSH_HOME, MCP_MANAGER_PACKAGE);
-const MCP_MANAGER_STORE = join(MCP_MANAGER_HOME, "mcp.json");
-const MCP_MANAGER_LEGACY_STORE = join(DSH_HOME, "dsh-mcp.json");
-
-// Менеджер читает ровно один файл: свой (0.2.5+) либо файл-предшественник в корне
-// $DSH_HOME. Раскладку видно по его папке — её он заводит при первом запуске, —
-// а пока её нет, версию спрашиваем у установленного пакета.
-const MCP_MANAGER_LAYOUT_SINCE = [0, 2, 5]; // 0.2.5 — с неё список переехал в свою папку
-
-function managerDirs() {
-  const candidates = [join(PROFILES_DIR, "node_modules", MCP_MANAGER_PACKAGE)];
-  try {
-    for (const entry of readdirSync(PROFILES_DIR, { withFileTypes: true })) {
-      if (entry.isDirectory()) candidates.push(join(PROFILES_DIR, entry.name, "node_modules", MCP_MANAGER_PACKAGE));
-    }
-  } catch {
-    // профилей ещё нет
-  }
-  return candidates.filter((dir) => existsSync(dir));
-}
-
-function managerVersion() {
-  for (const dir of managerDirs()) {
-    try {
-      const version = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).version;
-      if (typeof version === "string") return version;
-    } catch {
-      // недоступный package.json — смотрим следующий профиль
-    }
-  }
-  return "";
-}
-
-// Раскладка менеджера: своя папка или её файл — новая; файл-предшественник на
-// диске — старая (его ещё переносит сам менеджер). Ничего нет — смотрим версию
-// установленного пакета, а без пакета считаем раскладку актуальной.
-function storeLayoutIsCurrent() {
-  if (existsSync(MCP_MANAGER_STORE) || existsSync(MCP_MANAGER_HOME)) return true;
-  if (existsSync(MCP_MANAGER_LEGACY_STORE)) return false;
-  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(managerVersion());
-  if (!match) return true;
-  const parts = [Number(match[1]), Number(match[2]), Number(match[3])];
-  for (let index = 0; index < parts.length; index += 1) {
-    if (parts[index] !== MCP_MANAGER_LAYOUT_SINCE[index]) return parts[index] > MCP_MANAGER_LAYOUT_SINCE[index];
-  }
-  return true;
-}
-
-function managerStorePath() {
-  return storeLayoutIsCurrent() ? MCP_MANAGER_STORE : MCP_MANAGER_LEGACY_STORE;
-}
-
-function managerStores() {
-  return [
-    {
-      manager: storeLayoutIsCurrent() ? MCP_MANAGER_PACKAGE : `${MCP_MANAGER_PACKAGE} (до 0.2.5)`,
-      pkg: MCP_MANAGER_PACKAGE,
-      file: managerStorePath(),
-      nameField: "name",
-    },
-    { manager: "dsh-mcp-manager", pkg: "dsh-mcp-manager", file: join(DSH_HOME, "mcp-servers.json"), nameField: "serverName" },
-  ];
-}
 
 // ── утилиты ────────────────────────────────────────────────────────────────
 
@@ -309,166 +241,20 @@ function launchArgs(cfg) {
   return ["--transport", "streamable-http", "--host", HOST, "--port", String(cfg.port)];
 }
 
-// ── менеджеры MCP ──────────────────────────────────────────────────────────
+// ── строка сервера в профиле ───────────────────────────────────────────────
+//
+// Нативный менеджер 0.3 показывает во вкладке «Коннекторы» только строки
+// профиля (`@deepseek-ai/dsh-mcp-manager/server`), поэтому сервер rlm живёт
+// строкой, которую плагин создаёт и обновляет через ConfigEditor.
 
-// Сервис менеджера MCP в контексте хаба (его ctx.provide("mcpManager")).
-const MANAGER_SERVICE = "mcpManager";
-
-// Службу отдаёт index.js из своего ctx.inject(["mcpManager"]): на голом
-// контексте плагина ctx.get() без inject недоступен. Как только служба
-// появляется, сервер, уже поднятый к этому моменту, регистрируется в ней.
-let sharedManager = null;
-let activeRuntime = null;
-
-export function setMcpManager(service) {
-  sharedManager = service ?? null;
-  if (sharedManager === null || activeRuntime === null) return;
-  const rt = activeRuntime;
-  if (rt.stopping || !(rt.child || rt.adopted) || rt.version === null) return;
-  if (rt.mcpNativeDispose !== null || rt.mcpNativeConfigured) return;
-  const { config } = effectiveConfig(rt);
-  if (!config.mcpAutoRegister) return;
-  const results = registerInNativeManager(rt, `http://${HOST}:${config.port}/mcp`);
-  if (results !== null) rt.mcpRegistration = results;
-}
-
-// Менеджер установлен хотя бы в одном профиле?
-function managerInstalled(pkg) {
-  if (pkg === MCP_MANAGER_PACKAGE) return managerDirs().length > 0;
-  const candidates = [join(PROFILES_DIR, "node_modules", pkg)];
-  try {
-    for (const entry of readdirSync(PROFILES_DIR, { withFileTypes: true })) {
-      if (entry.isDirectory()) candidates.push(join(PROFILES_DIR, entry.name, "node_modules", pkg));
-    }
-  } catch {
-    // профилей ещё нет
-  }
-  return candidates.some((dir) => existsSync(dir));
-}
-
-function storeEntry(target, url) {
-  const entry = { transport: "streamable-http", url, enabled: true };
-  entry[target.nameField] = MCP_SERVER_NAME;
-  return entry;
-}
-
-// Нативный менеджер 0.3: register(name, entry) + list(), без прежних
-// registerServer/getStatus/reconnect. Сервер живёт, пока плагин держит
-// регистрацию, и не требует строки в mcp.json и перезапуска десктопа.
-function nativeManager(rt) {
-  let manager = sharedManager;
-  if (!manager) {
-    try {
-      manager = rt.ctx?.get?.(MANAGER_SERVICE) ?? null;
-    } catch {
-      return null;
-    }
-  }
-  if (!manager) return null;
-  if (typeof manager.register !== "function" || typeof manager.list !== "function") return null;
-  if (typeof manager.getStatus === "function" || typeof manager.registerServer === "function") return null;
-  return manager;
-}
-
-function registerInNativeManager(rt, url) {
-  const manager = nativeManager(rt);
-  if (manager === null) return null;
-  if (rt.mcpNativeDispose !== null) {
-    return [{ manager: "@deepseek-ai/dsh-mcp-manager", file: "", action: "unchanged" }];
-  }
-  if (rt.mcpNativeConfigured) {
-    return [{ manager: "@deepseek-ai/dsh-mcp-manager", file: "", action: "configured" }];
-  }
-  try {
-    const dispose = manager.register(MCP_SERVER_NAME, { transport: "streamable-http", url });
-    rt.mcpNativeDispose = typeof dispose === "function" ? dispose : null;
-    return [{ manager: "@deepseek-ai/dsh-mcp-manager", file: "", action: "registered" }];
-  } catch (error) {
-    const message = String(error?.message ?? error);
-    // Строка профиля с тем же именем уже объявляет сервер (в том числе после
-    // переноса старого mcp.json) — второй записи не делаем.
-    if (/already configured or registered/i.test(message)) {
-      rt.mcpNativeConfigured = true;
-      return [{ manager: "@deepseek-ai/dsh-mcp-manager", file: "", action: "configured" }];
-    }
-    return [{ manager: "@deepseek-ai/dsh-mcp-manager", file: "", error: message }];
-  }
-}
-
-// Снять нативную регистрацию: при остановке сервера запись не должна висеть
-// в менеджере мёртвой, при следующем старте register() вызовется заново.
-function releaseNativeRegistration(rt) {
-  if (rt.mcpNativeDispose !== null) {
-    try {
-      rt.mcpNativeDispose();
-    } catch {
-      // снятие регистрации не должно ломать остановку
-    }
-    rt.mcpNativeDispose = null;
-  }
-}
-
-// Один вход для обеих линий менеджера: нативный — через сервис, прежний — файлом.
-function installMcpRegistration(rt, url) {
-  const native = registerInNativeManager(rt, url);
-  if (native !== null) return native;
-  return registerInManagers(url);
-}
-
-// Прописывает сервер в хранилища менеджеров MCP: существующий файл либо файл менеджера,
-// найденного в профилях. Запись с нашим именем обновляется, остальные не трогаются.
-function registerInManagers(url) {
-  const results = [];
-  for (const target of managerStores()) {
-    try {
-      const exists = existsSync(target.file);
-      if (!exists && !managerInstalled(target.pkg)) {
-        results.push({ manager: target.manager, file: target.file, skipped: true });
-        continue;
-      }
-      const parsed = exists ? readJson(target.file) : null;
-      if (exists && (!parsed || !Array.isArray(parsed.servers))) {
-        results.push({ manager: target.manager, file: target.file, error: "файл не разобран как { version, servers }" });
-        continue;
-      }
-      const data = parsed ?? { version: 1, servers: [] };
-      if (!Array.isArray(data.servers)) data.servers = [];
-      if (!data.version) data.version = 1;
-      const entry = storeEntry(target, url);
-      const index = data.servers.findIndex((item) => item && item[target.nameField] === MCP_SERVER_NAME);
-      const next = index >= 0 ? { ...data.servers[index], ...entry } : entry;
-      if (index >= 0 && JSON.stringify(next) === JSON.stringify(data.servers[index])) {
-        results.push({ manager: target.manager, file: target.file, action: "unchanged" });
-        continue;
-      }
-      if (index >= 0) data.servers[index] = next;
-      else data.servers.push(next);
-      writeJson(target.file, data);
-      results.push({ manager: target.manager, file: target.file, action: index >= 0 ? "updated" : "added" });
-    } catch (error) {
-      results.push({ manager: target.manager, file: target.file, error: error?.message || String(error) });
-    }
-  }
-  return results;
-}
-
-// Менеджер MCP судит запись один раз: пока открыто его окно загрузки, он ждёт поверхность
-// инструментов, и без неё оставляет запись неподключённой до ручного действия. Наш сервер
-// отвечает позже этого окна (python поднимается около десяти секунд), поэтому после готовности
-// просим менеджер пересмонтировать запись — тогда состояние пересчитается само. Сервис
-// необязательный: без менеджера или на старых версиях просто ничего не делаем.
-async function syncManagerRecord(rt) {
-  const manager = rt.ctx?.get?.(MANAGER_SERVICE);
-  if (!manager || typeof manager.reconnect !== "function") return;
-  try {
-    const status = typeof manager.getStatus === "function" ? manager.getStatus(MCP_SERVER_NAME) : null;
-    // Живое соединение не рвём: пересмонтировать нужно только застрявший вердикт.
-    if (status && status.status === "connected") return;
-    await manager.reconnect(MCP_SERVER_NAME);
-    logInfo(rt, "менеджер MCP: запись пересмонтирована после готовности сервера");
-  } catch (error) {
-    logInfo(rt, "менеджер MCP: пересмонтировать запись не удалось — " + (error?.message || String(error)));
-  }
+async function installMcpRegistration(url) {
+  const result = await ensureServerRow(MCP_SERVER_NAME, { transport: "streamable-http", url });
+  return [{
+    manager: "@deepseek-ai/dsh-mcp-manager",
+    file: "",
+    action: result.action,
+    ...(result.ok ? {} : { error: result.error || "строка профиля не записана" }),
+  }];
 }
 
 // ── внешние процессы ───────────────────────────────────────────────────────
@@ -654,10 +440,6 @@ function createRuntime(ctx, config) {
     stopping: false,
     installing: false,
     mcpRegistration: [],
-    // Нативная регистрация в менеджере 0.3 (register/list): снимается вместе
-    // с остановкой сервера и восстанавливается при следующем старте.
-    mcpNativeDispose: null,
-    mcpNativeConfigured: false,
     lastError: null,
     lastExit: null,
     // Сторож: сколько автоперезапусков уже сделано и когда будет следующий.
@@ -883,9 +665,8 @@ async function startServer(rt) {
       rt.adopted = { pid: rlmProcessTop(owner?.pid), listener: owner?.pid ?? null };
       rt.version = existing.version;
       rt.startedAt = Date.now();
-      if (config.mcpAutoRegister) rt.mcpRegistration = installMcpRegistration(rt, `http://${HOST}:${config.port}/mcp`);
+      if (config.mcpAutoRegister) rt.mcpRegistration = await installMcpRegistration(`http://${HOST}:${config.port}/mcp`);
       logInfo(rt, `сервер уже работает (pid ${rt.adopted.pid ?? "?"}), подключаюсь как внешний`);
-      if (config.mcpAutoRegister) await syncManagerRecord(rt);
       return snapshot(rt);
     }
     if (existing.serverName) {
@@ -964,10 +745,9 @@ async function startServer(rt) {
       await sleep(400);
     }
     if (rt.version && config.mcpAutoRegister) {
-      rt.mcpRegistration = installMcpRegistration(rt, `http://${HOST}:${config.port}/mcp`);
+      rt.mcpRegistration = await installMcpRegistration(`http://${HOST}:${config.port}/mcp`);
       const touched = rt.mcpRegistration.filter((item) => item.action && item.action !== "unchanged").map((item) => item.manager);
-      if (touched.length) logInfo(rt, "MCP-запись обновлена: " + touched.join(", "));
-      await syncManagerRecord(rt);
+      if (touched.length) logInfo(rt, "строка MCP в профиле: " + rt.mcpRegistration.map((item) => item.action).join(", "));
     }
     if (!rt.version && !rt.lastError) {
       // Медленный первый старт (импорт python-пакета, установка CLI индекса) — одна
@@ -1016,8 +796,6 @@ async function stopServer(rt) {
     rt.version = null;
     rt.startedAt = null;
     rt.lastError = freed ? null : `порт ${config.port} всё ещё занят после остановки`;
-    releaseNativeRegistration(rt);
-    rt.mcpNativeConfigured = false;
     rt.mcpRegistration = [];
     return snapshot(rt);
   } finally {
