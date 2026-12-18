@@ -6,8 +6,29 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const { deployRules, removeRules, rulesStatus, rulesSummary } = await import("../lib/rules-deploy.js");
+const pkgRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
+const skillFiles = [
+  "mxl-info/SKILL.md",
+  "mxl-info/scripts/mxl-info.ps1",
+  "mxl-decompile/SKILL.md",
+  "mxl-decompile/scripts/mxl-decompile.ps1",
+  "mxl-compile/SKILL.md",
+  "mxl-compile/scripts/mxl-compile.ps1",
+  "mxl-compile/reference/drawings.md",
+  "mxl-compile/reference/groups.md",
+  "mxl-compile/reference/input-cells.md",
+  "mxl-compile/reference/layout.md",
+  "mxl-compile/reference/notes.md",
+  "mxl-compile/reference/print.md",
+  "mxl-compile/reference/style-properties.md",
+  "mxl-validate/SKILL.md",
+  "mxl-validate/scripts/mxl-validate.ps1",
+  "template-add/SKILL.md",
+  "template-add/scripts/add-template.ps1",
+];
 
 let failed = 0;
 let total = 0;
@@ -48,6 +69,56 @@ check("в проекте только наш слой", !existsSync(join(project
 check("параметры платформы в проект не пишутся", !existsSync(join(project, ".dev.env")));
 check("AGENTS.md создан", existsSync(join(project, "AGENTS.md")));
 check("USER-RULES.md создан", existsSync(join(project, "USER-RULES.md")));
+
+console.log("навыки печатных форм");
+const skills = join(project, ".dsh", "skills");
+for (const rel of skillFiles) {
+  const deployed = join(skills, rel);
+  const packed = join(pkgRoot, "skills", rel);
+  check(
+    "навык разложен: " + rel,
+    existsSync(deployed) && existsSync(packed) && readFileSync(deployed).equals(readFileSync(packed)),
+  );
+}
+check(
+  "в навыках нет Python-портов",
+  !readdirSync(skills, { recursive: true }).some((path) => String(path).endsWith(".py")),
+);
+const ps1Files = skillFiles.filter((rel) => rel.endsWith(".ps1"));
+check(
+  "скрипты .ps1 сохранены с UTF-8 BOM",
+  ps1Files.every((rel) => {
+    const bytes = readFileSync(join(skills, rel));
+    return bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+  }),
+);
+const skillDocs = skillFiles.filter((rel) => rel.endsWith("SKILL.md"));
+check(
+  "SKILL.md без Claude-специфики",
+  skillDocs.every((rel) => {
+    const text = read(join(skills, rel));
+    return !/\$\{CLAUDE_SKILL_DIR\}|allowed-tools|argument-hint|(?:^|\s)\/(?:mxl-|template-add|img-grid)/m.test(text);
+  }),
+);
+check(
+  "SKILL.md ссылаются на скрипты в .dsh/skills",
+  skillDocs.every((rel) => {
+    const name = rel.split("/")[0];
+    return read(join(skills, rel)).includes(`.dsh/skills/${name}/scripts/`);
+  }),
+);
+check(
+  "лицензия и провенанс cc-1c-skills лежат в пакете",
+  existsSync(join(pkgRoot, "vendor", "cc-1c-skills", "LICENSE")) &&
+    read(join(pkgRoot, "vendor", "cc-1c-skills", "LICENSE")).includes("Nick Shirokov") &&
+    read(join(pkgRoot, "vendor", "cc-1c-skills", "VENDORED.md")).includes("5d658188f1e9eada2328d5a92f62cc0f18f19bbc"),
+);
+check(
+  "плейбук метаданных ведёт к навыкам печатных форм",
+  read(join(own, "metadata.md")).includes("mxl-info") &&
+    read(join(own, "metadata.md")).includes("mxl-validate") &&
+    read(join(own, "metadata.md")).includes("template-add"),
+);
 
 console.log("AGENTS.md");
 const agents = read(join(project, "AGENTS.md"));
@@ -92,15 +163,26 @@ check("повтор ничего не переписал", second.files.every((f
 console.log("правки пользователя");
 const codeFile = join(own, "code.md");
 write(codeFile, read(codeFile) + "\n<!-- моя правка -->\n");
+const skillEdit = join(skills, "mxl-info", "SKILL.md");
+write(skillEdit, read(skillEdit) + "\n<!-- моя правка -->\n");
+const foreignSkill = join(skills, "custom", "SKILL.md");
+write(foreignSkill, "---\nname: custom\ndescription: мой навык\n---\n");
 const third = deployRules({ dshHome: home, projectPath: project });
 check("правка не перезаписана", read(codeFile).includes("<!-- моя правка -->"));
+check("правка навыка не перезаписана", read(skillEdit).includes("<!-- моя правка -->"));
+check("чужой навык не тронут", existsSync(foreignSkill));
 check(
   "отчёт: файл сохранён",
   third.files.some((file) => file.status === "preserved" && file.path === ".dsh/rules-own/code.md"),
 );
 check(
+  "отчёт: навык сохранён",
+  third.files.some((file) => file.status === "preserved" && file.path === ".dsh/skills/mxl-info/SKILL.md"),
+);
+check(
   "состояние: правка видна",
-  rulesStatus({ dshHome: home, projectPath: project }).modified.includes(".dsh/rules-own/code.md"),
+  rulesStatus({ dshHome: home, projectPath: project }).modified.includes(".dsh/rules-own/code.md") &&
+    rulesStatus({ dshHome: home, projectPath: project }).modified.includes(".dsh/skills/mxl-info/SKILL.md"),
 );
 
 console.log("чужой AGENTS.md");
@@ -127,6 +209,9 @@ check("AGENTS.md удалён", !existsSync(join(project, "AGENTS.md")));
 check("USER-RULES.md остался", existsSync(join(project, "USER-RULES.md")));
 check("манифест удалён", !existsSync(join(project, ".dsh", "1c-rules.json")));
 check("правка пользователя осталась", existsSync(codeFile) && read(codeFile).includes("<!-- моя правка -->"));
+check("нетронутый навык удалён", !existsSync(join(skills, "template-add", "SKILL.md")));
+check("правленый навык остался", existsSync(skillEdit) && read(skillEdit).includes("<!-- моя правка -->"));
+check("чужой навык остался", existsSync(foreignSkill));
 
 console.log("");
 if (failed > 0) {

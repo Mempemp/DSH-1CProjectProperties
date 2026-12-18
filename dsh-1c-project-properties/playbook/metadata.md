@@ -15,6 +15,10 @@
 - Навык набора — первым. Навыки лежат в `.dsh/skills`: ищу подходящий
   `glob` по `.dsh/skills/**/SKILL.md`, загружаю `skill`. Имя навыка не выдумываю:
   беру из списка найденных файлов.
+- Печатные формы и макеты: если в `.dsh/skills` есть `mxl-*` и `template-add` —
+  работать ими: `mxl-info` → `mxl-decompile` → правка JSON → `mxl-compile` →
+  `mxl-validate`; новый макет у объекта — `template-add`, для печатной формы имя
+  с префиксом `ПФ_MXL_`.
 - Чтение состава до правки: `get_object_full_structure(name)`,
   `find_attributes(object_name=...)`, `find_predefined(object_name=...)`,
   `find_templates(owner=...)` — через `rlm_start`/`rlm_execute` (`find.md`).

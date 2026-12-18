@@ -1,8 +1,9 @@
 // Раскладка правил в проект.
 //
-// Разворачивается один слой: AGENTS.md, плейбуки в `.dsh/rules-own/` и
-// USER-RULES.md. Файлы, которые уже лежат в проекте, плагин не удаляет:
-// повторная раскладка не затирает правки пользователя.
+// Разворачивается один слой: AGENTS.md, плейбуки в `.dsh/rules-own/`,
+// навыки печатных форм в `.dsh/skills/` и USER-RULES.md. Файлы, которые уже
+// лежат в проекте, плагин не удаляет: повторная раскладка не затирает правки
+// пользователя.
 
 import { createHash } from "node:crypto";
 import {
@@ -22,10 +23,14 @@ import { fileURLToPath } from "node:url";
 // ── раскладка ───────────────────────────────────────────────────────────────
 
 export const OWN_DIR_REL = ".dsh/rules-own";
+export const SKILLS_DIR_REL = ".dsh/skills";
 export const MANIFEST_REL = ".dsh/1c-rules.json";
 
 /** Плейбуки плагина: шапка AGENTS.md, USER-RULES.md, справка — рядом с lib/. */
 const PLAYBOOK_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..", "playbook");
+
+/** Навыки печатных форм (SKILL.md, scripts/*.ps1, reference/*.md) — рядом с lib/. */
+const SKILLS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..", "skills");
 
 const MANIFEST_FORMAT = "dsh-1c-rules-deploy";
 const MANIFEST_FORMAT_VERSION = 4;
@@ -369,6 +374,22 @@ export function deployRules(options) {
         join(projectPath, targetRel),
         targetRel,
         readText(join(PLAYBOOK_DIR, rel)),
+        trackedDigest(targetRel),
+      );
+      record(targetRel, result.digest);
+    }
+  }
+
+  // Навыки печатных форм: те же правила manifest'а, что и у плейбуков, —
+  // правленый пользователем файл остаётся его, чужие файлы в .dsh/skills не
+  // трогаются, а манифест помнит хеши и удаляет только наши нетронутые файлы.
+  if (isDirectory(SKILLS_DIR)) {
+    for (const rel of listFiles(SKILLS_DIR)) {
+      const targetRel = posix(join(SKILLS_DIR_REL, rel));
+      const result = journal.putFile(
+        join(projectPath, targetRel),
+        targetRel,
+        readText(join(SKILLS_DIR, rel)),
         trackedDigest(targetRel),
       );
       record(targetRel, result.digest);
